@@ -1,0 +1,173 @@
+{
+ "constants": {
+  "g": 9.81,
+  "rho": 1.21,
+  "mass": 0.0577,
+  "radius": 0.0335,
+  "I_factor": 0.55,
+  "x_net": 11.885,
+  "x_service_line": 18.285,
+  "x_far_baseline": 23.77,
+  "net_height_centre": 0.914,
+  "bounce_e": 0.75,
+  "bounce_mu": 0.6,
+  "receiver_x": 25.77,
+  "note": "Stepanek 1988: CL=1/(2.022+0.981/S), CD=0.508+(22.053+4.196*S^-2.5)^-0.4, S=r*omega_perp/v. RK4, dt=1 ms. Ball counts as in if centre lands at x<=x_service_line; net cleared if centre height at net plane >= net_height+radius."
+ },
+ "cases": [
+  {
+   "name": "pro flat 200 km/h from 2.775 m",
+   "H": 2.775,
+   "kmh": 200,
+   "rpm": 0,
+   "back": 0,
+   "window_low_deg": -7.481,
+   "window_high_deg": -6.41,
+   "test_launch_deg": -6.945,
+   "at_test_launch": {
+    "z_net": 1.061,
+    "x_land": 17.4289,
+    "t_land": 0.3746,
+    "v_land_ms": 40.387,
+    "angle_in_deg": 11.3933,
+    "angle_out_deg": 10.8518,
+    "v_after_ms": 31.7824,
+    "bounce_peak_z": 0.8878,
+    "z_receiver": 0.8877,
+    "t_receiver": 0.6733
+   }
+  },
+  {
+   "name": "rec flat 120 km/h from 2.35 m",
+   "H": 2.35,
+   "kmh": 120,
+   "rpm": 0,
+   "back": 0,
+   "window_low_deg": -3.236,
+   "window_high_deg": -1.356,
+   "test_launch_deg": -2.296,
+   "at_test_launch": {
+    "z_net": 1.1442,
+    "x_land": 17.1339,
+    "t_land": 0.6075,
+    "v_land_ms": 24.8177,
+    "angle_in_deg": 14.2109,
+    "angle_out_deg": 14.5059,
+    "v_after_ms": 18.2426,
+    "bounce_peak_z": 0.7618,
+    "z_receiver": 0.4736,
+    "t_receiver": 1.1588
+   }
+  },
+  {
+   "name": "rec brushed 100 km/h 1800 rpm",
+   "H": 2.35,
+   "kmh": 100,
+   "rpm": 1800,
+   "back": 0,
+   "window_low_deg": 0.665,
+   "window_high_deg": 5.372,
+   "test_launch_deg": 3.018,
+   "at_test_launch": {
+    "z_net": 1.4383,
+    "x_land": 16.4952,
+    "t_land": 0.7329,
+    "v_land_ms": 19.5215,
+    "angle_in_deg": 21.1408,
+    "angle_out_deg": 20.6822,
+    "v_after_ms": 14.9511,
+    "bounce_peak_z": 1.0667,
+    "z_receiver": 0.3861,
+    "t_receiver": 1.4888
+   }
+  },
+  {
+   "name": "rec 2nd 85 km/h 1200 rpm",
+   "H": 2.35,
+   "kmh": 85,
+   "rpm": 1200,
+   "back": 0,
+   "window_low_deg": 2.303,
+   "window_high_deg": 8.324,
+   "test_launch_deg": 5.314,
+   "at_test_launch": {
+    "z_net": 1.569,
+    "x_land": 16.3558,
+    "t_land": 0.8476,
+    "v_land_ms": 17.2378,
+    "angle_in_deg": 23.8092,
+    "angle_out_deg": 24.0981,
+    "v_after_ms": 12.7825,
+    "bounce_peak_z": 1.1137,
+    "z_receiver": null,
+    "t_receiver": null
+   }
+  },
+  {
+   "name": "topspin 180 km/h 2500 rpm from 2.625 m",
+   "H": 2.625,
+   "kmh": 180,
+   "rpm": 2500,
+   "back": 0,
+   "window_low_deg": -4.641,
+   "window_high_deg": -2.454,
+   "test_launch_deg": -3.547,
+   "at_test_launch": {
+    "z_net": 1.1792,
+    "x_land": 16.9717,
+    "t_land": 0.4185,
+    "v_land_ms": 34.2056,
+    "angle_in_deg": 14.7452,
+    "angle_out_deg": 14.9503,
+    "v_after_ms": 25.3101,
+    "bounce_peak_z": 1.1376,
+    "z_receiver": 1.123,
+    "t_receiver": 0.8255
+   }
+  },
+  {
+   "name": "flat 190 km/h from 2 m behind baseline",
+   "H": 2.625,
+   "kmh": 190,
+   "rpm": 0,
+   "back": 2,
+   "window_low_deg": -5.212,
+   "window_high_deg": -4.606,
+   "test_launch_deg": -4.909,
+   "at_test_launch": {
+    "z_net": 1.022,
+    "x_land": 17.7166,
+    "t_land": 0.4544,
+    "v_land_ms": 36.837,
+    "angle_in_deg": 10.7477,
+    "angle_out_deg": 10.0816,
+    "v_after_ms": 29.4322,
+    "bounce_peak_z": 0.7304,
+    "z_receiver": 0.7265,
+    "t_receiver": 0.7639
+   }
+  },
+  {
+   "name": "backspin 150 km/h -1000 rpm",
+   "H": 2.6,
+   "kmh": 150,
+   "rpm": -1000,
+   "back": 0,
+   "window_low_deg": -6.639,
+   "window_high_deg": -5.734,
+   "test_launch_deg": -6.187,
+   "at_test_launch": {
+    "z_net": 1.0428,
+    "x_land": 17.5572,
+    "t_land": 0.5103,
+    "v_land_ms": 29.4031,
+    "angle_in_deg": 11.2248,
+    "angle_out_deg": 10.6484,
+    "v_after_ms": 23.2309,
+    "bounce_peak_z": 0.6503,
+    "z_receiver": 0.5874,
+    "t_receiver": 0.9095
+   }
+  }
+ ]
+}

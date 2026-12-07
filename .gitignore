@@ -1,0 +1,36 @@
+# Local validation inputs and results
+servelab-data/
+serve-benchmark/
+label_extraction/
+serve_benchmark_labels.csv
+serve_index*.csv
+benchmark-data/
+benchmark-results/
+clips_blurred/
+*.meta.json
+*.info.json
+
+# Photos and video
+*.[jJ][pP][gG]
+*.[jJ][pP][eE][gG]
+*.[pP][nN][gG]
+*.[hH][eE][iI][cC]
+*.[hH][eE][iI][fF]
+*.[wW][eE][bB][pP]
+*.[aA][vV][iI][fF]
+*.[tT][iI][fF]
+*.[tT][iI][fF][fF]
+*.[dD][nN][gG]
+*.[mM][pP]4
+*.[mM][oO][vV]
+*.[mM][kK][vV]
+*.[wW][eE][bB][mM]
+*.[mM]4[vV]
+*.[aA][vV][iI]
+*.part
+
+# Local build and OS files
+bin/
+obj/
+__pycache__/
+.DS_Store
