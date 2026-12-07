@@ -36,17 +36,11 @@ ServeLab.sln
   src/ServeLab.Shared/      RCL: all Razor pages/components (upload, results, session stats, Serve Lab, filming guide)
   src/ServeLab.Web/         Blazor Web App (SPA) + ASP.NET Core API + background analysis worker
   src/ServeLab.Maui/        MAUI Blazor Hybrid app hosting the same RCL
-  tools/                    Python allowed here ONLY for model training/export (ONNX) and synthetic-data generation
-  tools/ServeLab.ClipFetcher/  ALREADY PROVIDED (net10.0, builds, tested): downloads validation clips from
-                            validation/manifest.csv to a folder outside the repo, with licence gating
-                            and ffprobe metadata (resolution, rotation, fps, variable-frame-rate check)
-  validation/               ALREADY PROVIDED: manifest.csv (53 sources: 25 tier A, 21 tier B, 7 tier D),
-                            serve_labels_template.csv, README.md
+  tools/ServeLab.ClipFetcher/  existing utility with ffprobe metadata for local files
+  validation/               instructions for using the supplied Tier 2b clips
   tests/ServeLab.Core.Tests/       unit tests incl. reference vectors
-  tests/ServeLab.Validation/       synthetic + real-clip benchmark runner, produces a report
+  tests/ServeLab.Validation/       Tier 2b runner and report for the supplied serve clips
 ```
-
-Add `tools/ServeLab.ClipFetcher` to the solution and add the data folder (`servelab-data/`) and `*.mp4`, `*.mov`, `*.webm` to `.gitignore`.
 
 Platform-specific work goes behind interfaces in Core/Pipeline, with implementations registered by dependency injection in Web and MAUI. That's the pattern the template already demonstrates.
 
@@ -101,14 +95,14 @@ Reference implementations are in `reference/`:
 
 | Part | Use | Training? |
 |---|---|---|
-| Ball detection | Pretrained tennis-ball tracker (TrackNet weights, exported to ONNX) | Only if the serve benchmark or the owner's clips show it misses balls on phone footage. Then fine-tune on a few hundred labelled frames from licensed clips or the owner's recordings. |
+| Ball detection | Pretrained tennis-ball tracker (TrackNet weights, exported to ONNX) | Use Tier 2b results to identify detection problems and evaluate pretrained alternatives if needed. |
 | Court lines and net | Classic line detection + known court geometry (or a pretrained court-keypoint model) | No |
 | Player pose and serve timing | Off-the-shelf pose model under a permissive licence | No |
 | Racket and bounce sounds | Signal processing (band-pass, onset detection, gating) | No |
 | Speed, angle, spin, bounce | Physics fit using the simulator | No |
 | Optional first guess for the fit | Small model trained only on simulator-generated serves | Optional; never trained on real videos |
 
-Never train or fine-tune on the serve benchmark clips (section 5). They are for measuring only.
+Reserve the supplied `servelab-data` clips for validation.
 
 Input: one uploaded video with many serves, from any phone. The low-end baseline is a 30 fps, 1080p phone (Fairphone 4 class); 4K30 and 1080p60 are common upgrades.
 
@@ -125,7 +119,7 @@ Input: one uploaded video with many serves, from any phone. The low-end baseline
    - **Stabilisation check:** if static court points jitter between frames, stabilisation is on. Then assume the phone partially corrected rolling shutter, and loosen that prior.
 4. **Ball detection and tracking.**
    - **Detector:** a pretrained TrackNet-style heatmap detector (several consecutive frames in, ball heatmap out), exported to ONNX and run with ONNX Runtime. Use it as-is first; fine-tune only per the rule above.
-   - **Mask burned-in overlays** before detection: score boxes, logos and blurred blocks (the benchmark clips have all three).
+   - **Mask any burned-in overlays** before detection, including score boxes, logos, and blurred areas.
    - **Motion blur:** treat each blur streak's middle as the ball's position and its direction as the direction of travel. Do not depend on streak length, because exposure time is unknown.
    - **Tracking:** a Kalman filter or similar.
    - **Two passes** (allowed because this is offline): a rough detection first, then a precise one around where the physics predicts the ball.
@@ -195,82 +189,23 @@ Input: one uploaded video with many serves, from any phone. The low-end baseline
 
 ---
 
-## 5. Validation (build this early, it drives everything)
+## 5. Validation
 
-### Tier 0: unit tests
-- The C# physics must reproduce `reference/reference_vectors.json` (windows, landing point, times, bounce peak, receiver height) to within small tolerances.
-- Test the bounce, the window solver, the fault model and calibration math, with property tests where useful.
+### Tier 2b — supplied serve clips
 
-### Tier 1: synthetic videos with known answers
-Write a generator (C# preferred; Python in `tools/` is acceptable) that renders serves from the simulator. It needs to cover:
-- **Cameras and scene:** side and back views, a realistic court and net, ball sprite with motion blur, and a player stand-in with occlusion.
-- **Formats:** 720p / 1080p / 4K at 30 and 60 fps.
-- **Phone artefacts:**
-  - H.264 compression;
-  - sensor noise;
-  - stabilisation jitter/warp;
-  - rolling shutter;
-  - variable frame timing;
-  - sound/picture offset;
-  - speed-of-sound delay;
-  - audio with racket and bounce clicks plus crowd/wind noise and dropouts.
+Use the 89 serve clips in the local `servelab-data` folder as the sole video validation dataset. See [validation/README.md](validation/README.md) for the clip and index locations and the blind-run procedure. Keep the clips, index, and per-serve results outside Git and reserve the dataset for internal validation.
 
-Report recovered-vs-true errors and compare them with the targets in section 6. This is the regression suite.
+Use the reference values in the supplied `serve_index.csv` for comparisons. State how many serves the pipeline processed and how many have a usable reference for each metric. Initial agreement targets are:
 
-### Tier 2: real clips found online
-**A first manifest already exists:** `validation/manifest.csv`, with the `clipfetch` tool to download it (see `validation/README.md`). It has three tiers:
-- **A, licensed stock/CC/CC0:** download freely for internal use.
-- **D, research datasets:** manual download, each under its own terms. `tennis_serve_dataset` has broadcast serve speeds.
-- **B, reference only:** YouTube/Reddit, downloaded only with `--accept-reference-terms`.
+- Speed within ±8 km/h of the indexed value for at least 80% of comparable serves.
+- At least 90% in/fault agreement with the index.
+- Median bounce-position difference of at most 0.5 m on serves with an indexed bounce location.
 
-Your job is to extend it: more Creative Commons clips, more radar-gun rec videos and broadcast clips with on-screen speeds. For each serve you use, fill `serve_labels_template.csv` with contact and bounce times plus the reference speed. Use the meta files' warnings: never use slow-motion stock clips for speed or timing, and handle variable-frame-rate files by their timestamps.
+Also report tracking coverage and analysis failures by recording group. Describe comparisons as agreement with the supplied index. Launch angle and spin RPM have no reference values in the index.
 
-Original instructions for the manifest. Columns:
-- URL, source, camera view, fps/resolution;
-- serve timestamps;
-- reference values and how they were measured;
-- licence/permission notes.
+### Core physics tests
 
-Look for:
-- **Pro clips with official measurements:** official tour, tournament and broadcaster YouTube channels showing on-screen radar serve speed, ideally Hawk-Eye spin or ball-tracking graphics. Note that the broadcast camera is high behind the baseline with a long lens, which is a different geometry: good for testing the back view.
-- **Rec clips:** Reddit (e.g. r/10s "serve form check" posts) and YouTube serve-analysis videos filmed on phones from the side or back. They seldom have ground truth beyond an occasional radar gun reading. Use them to test robustness: calibration success, detection rate, segmentation, quality-score sanity.
-- **Open datasets** with clear licences: e.g. the TrackNet tennis dataset for ball-detector training and evaluation.
-
-Rules:
-- Respect each site's terms and copyright. Do not scrape or bulk-download where that's prohibited. Record links and reference values, and ask the owner to obtain the clips they're allowed to use.
-- Never commit videos to the repo.
-- Use clips of private individuals only for internal testing; never publish them or derived images.
-
-### Tier 2b: serve benchmark (provided, use from milestone 3 on)
-The owner supplied three videos; 89 serves were cut out and labelled from the videos' on-screen overlay:
-- **Where:** The local `serve-app-handoff` folder next to the repository holds the [clips, index and notes](../serve-app-handoff/servelab-data/serve-benchmark/) and the [benchmark labels](../serve-app-handoff/repo/validation/serve_benchmark_labels.csv).
-- **Content:**
-  - `rec-match`: 25 serves, 4.5-level match, 720p30, camera behind the baseline at fence height;
-  - `practice`: 55 serves, one player, 720p59, camera low behind the server;
-  - `d1-match`: 9 serves, college match at night, 720p30.
-- **Labels per serve:**
-  - serve type (Flat/Slice/Kick) and speed (mph, km/h);
-  - in/fault, with fault type (net/long/wide) or placement (T/body/wide);
-  - bounce position from the overlay's mini court (metres from net and centre line, about ±0.15 m);
-  - server, server end (near = camera end), 1st/2nd serve;
-  - contact time and an approximate bounce time (when the bounce dot appeared) within each clip.
-- **Overlay:** the speed card and mini court are blurred in every frame, so the answers can't be read off the picture. The score box (top left) and the logo (bottom right) are still visible: mask them.
-- **Run it blind:** the file names contain the answers. The runner copies each clip to its neutral `clip_id` (e.g. `sv042.mp4`), runs the pipeline, then joins on `clip_id`.
-- **This is agreement with the overlay readings, not ground truth.** The source app has its own errors; two speeds are flagged as doubtful in the notes. Report agreement, not accuracy. Starting targets:
-  - speed: 80% within ±8 km/h of the overlay reading;
-  - in/fault: ≥ 90% agreement;
-  - bounce position: median ≤ 0.5 m.
-- **What it can't validate:**
-  - spin rpm and launch angle (no reference values);
-  - the start of the serve motion (rec-match edits begin about 0.9 s before contact).
-- **Rules:** copyrighted YouTube material. Internal testing only; never commit, publish or train on it.
-
-### Tier 3: controlled ground truth (ask the owner to record)
-- **Setup:** the owner's own sessions with a radar gun (speed ground truth), filmed from side and back at the same time on a low-end phone, a good phone, and different fps settings.
-- **Optional extras:** a 240 fps clip, or comparison with a commercial app, for spin sanity.
-- Provide a short recording protocol.
-
-The validation runner produces a report (markdown/HTML) with per-tier errors versus targets, broken down by camera view, fps and resolution.
+Keep the C# reference-vector tests as a code-level check. Reproduce the serve windows, landing points, flight times, bounce peaks, and receiver heights in `reference/reference_vectors.json` to within small tolerances. Test the bounce, window solver, fault model, and calibration math.
 
 ---
 
@@ -291,19 +226,18 @@ Add about ±200–300 rpm of model uncertainty to spin unless the lift coefficie
 ## 7. Milestones
 
 1. **Solution skeleton** from the template, plus Core physics port, passing the reference-vector tests. Then the Serve Lab running in both the web and MAUI hosts.
-2. **Synthetic video generator** and validation runner (Tier 1) with a stub pipeline using ground-truth 2D positions, to prove the fit and calibration math reach the section 6 targets.
-3. **Real pipeline on the server:**
+2. **Tier 2b runner** for the supplied `servelab-data` clips, with neutral IDs and a report that compares pipeline results with the supplied index.
+3. **Video analysis pipeline:**
    - probe/decode;
    - court calibration;
-   - ball detector (ONNX);
+   - pretrained ball detector (ONNX);
    - pose and segmentation;
    - audio gating;
    - the fit.
 
-   Run Tier 1 with real detection, then the serve benchmark (Tier 2b) as soon as the pipeline produces speeds and bounce points. Decide from those numbers whether the ball detector needs fine-tuning.
+   Run Tier 2b as soon as the pipeline produces speeds and bounce points. Use the results to identify where tracking or the fit needs improvement.
 4. **Web upload flow,** results, session stats, quality score, privacy basics.
-5. **Tier 2 benchmark,** building on the provided manifest and `clipfetch`, and the Tier 3 protocol for the owner.
-6. **MAUI app** using the same RCL and the API (on-device processing is a later option).
+5. **MAUI app** using the same RCL and the API (on-device processing is a later option).
 
 ---
 
@@ -312,7 +246,7 @@ Add about ±200–300 rpm of model uncertainty to spin unless the lift coefficie
 - Keep `ServeLab.Core` free of UI and platform dependencies, deterministic, and fully unit-tested.
 - Physics changes must keep the reference vectors passing, or update them with a written reason.
 - Check the licence of every model and package before adopting it (AGPL/GPL vs commercial use); list them in `THIRD_PARTY.md`.
-- Prefer measured results over assumptions: when you claim an accuracy, it comes from the validation runner.
+- Base reported video results on Tier 2b measurements and identify the supplied index as the comparison reference.
 - Ask the owner before:
   - choosing where processing runs;
   - adding paid services;
