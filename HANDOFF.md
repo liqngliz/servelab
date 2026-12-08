@@ -1,4 +1,4 @@
-# Handoff: tennis serve analysis app (web + mobile, shared C#)
+# Handoff: tennis serve analysis app (web, shared C#)
 
 You are taking over a project that so far exists as physics research and prototypes. Build a product that lets recreational players open a phone video of their serves and get back, per serve and per session:
 
@@ -19,12 +19,9 @@ Read this whole file before writing code. When a decision listed under "Confirm 
 
 ## 1. Tech stack (decided)
 
-- **C# / .NET**, one solution, with the code shared between:
-  - a **web SPA** (Blazor), and
-  - a **mobile/desktop app**: **.NET MAUI Blazor Hybrid** (`BlazorWebView`).
-- The owner originally asked for "Xamarin with Blazor WebView". Xamarin reached end of support in May 2024, and BlazorWebView is the .NET MAUI successor of that idea. Use .NET MAUI, and tell the owner in one line in your first message.
-- Start from Microsoft's template, `dotnet new maui-blazor-web` (".NET MAUI Blazor Hybrid and Web App"). It creates a MAUI app, a Blazor Web App and a shared Razor class library (RCL). Use the current LTS .NET.
-- **Web host: standalone Blazor WebAssembly SPA** (`dotnet new blazorwasm`) referencing the RCL, in place of the template's Blazor Web App. Static files only; no analysis server. An API is added only if accounts are (section 9).
+- **C# / .NET**, one solution, current LTS .NET (10).
+- **Web first:** a **standalone Blazor WebAssembly SPA** (`dotnet new blazorwasm`) plus a Razor class library (RCL, `dotnet new razorclasslib`) holding all pages and components. Static files only; no analysis server. An API is added only if accounts are (section 9).
+- **Mobile app: future wishlist** (section 7), only after the web version is validated. No MAUI project, no `maui-blazor-web` template and no MAUI workload (it installs into the shared .NET SDK) before then.
 
 ### Where code runs in the browser
 
@@ -54,7 +51,7 @@ C# does all analysis logic. A thin JavaScript layer does only the two jobs the b
   | Firefox Android | no | no |
 
   Without WebGPU, inference falls back to the WebAssembly backend (slower).
-- **MAUI:** .NET runs natively in `BlazorWebView`. Same interfaces, implemented with platform decoders (MediaCodec / AVFoundation) and the native ONNX Runtime.
+- **MAUI (wishlist):** .NET runs natively in `BlazorWebView`. Same interfaces, implemented with platform decoders (MediaCodec / AVFoundation) and the native ONNX Runtime.
 
 Proposed layout (adjust if there is a good reason, and say why):
 
@@ -63,18 +60,17 @@ ServeLab.sln
   src/ServeLab.Core/        pure C# (net*), no UI, no platform APIs: physics, fitting, calibration math,
                             tracking filters, audio onset detection, statistics, fault model
   src/ServeLab.Pipeline/    orchestration of analysis stages over interfaces (IVideoSource, IAudioSource,
-                            IServeDetector, IBallDetector, ICourtDetector, IPoseDetector); runs in the browser (web) and natively (MAUI)
+                            IServeDetector, IBallDetector, ICourtDetector, IPoseDetector); runs in the browser
   src/ServeLab.Shared/      RCL: all Razor pages/components (upload, results, session stats, Serve Lab, filming guide)
   src/ServeLab.Web/         standalone Blazor WebAssembly SPA, static files; wwwroot/js: WebCodecs, Web Audio and
                             onnxruntime-web interop, run in Web Workers
-  src/ServeLab.Maui/        MAUI Blazor Hybrid app hosting the same RCL; platform decoders + native ONNX Runtime
   validation/               README for the local video sets (section 5); serve_shot_times.csv; serve_labels_template.csv
   tests/ServeLab.Core.Tests/       unit tests incl. reference vectors
   tests/ServeLab.Validation/       .NET runner for both video sets, production-format conversions (FFmpeg, test-only), reports
   tests/ServeLab.E2E/              Playwright runs of the web build on both video sets
 ```
 
-Platform-specific work goes behind interfaces in Core/Pipeline, with implementations registered by dependency injection in Web and MAUI. That's the pattern the template already demonstrates.
+Platform-specific work goes behind interfaces in Core/Pipeline, with implementations registered by dependency injection in the web host.
 
 ---
 
@@ -150,7 +146,7 @@ All steps run on the user's device (section 1): C# for logic, the JS layer for d
    - **Below 720p or 24 fps, or a ball under about 4 px:** warn the user and lower confidence.
 2. **Decode** frames and audio.
    - **Web:** WebCodecs `VideoDecoder` (hardware) for video, Web Audio for audio, in Web Workers. No FFmpeg.
-   - **MAUI:** platform decoders (MediaCodec / AVFoundation). FFmpegKit was retired in January 2025.
+   - **MAUI (wishlist):** platform decoders (MediaCodec / AVFoundation). FFmpegKit was retired in January 2025.
    - **Memory:** stream frames through each stage; never hold the whole video (one 1080p RGBA frame ≈ 8 MB).
 3. **Serve detection and cutting.** Find every serve and cut it into its own window before the expensive stages. Ball tracking and the fit then run only on those windows (roughly 5–10× less compute on long videos, which decides whether a phone browser can finish), and each serve gets its own result.
    - **First pass, whole video, low resolution, about 5 fps.** Combine into scored serve candidates:
@@ -176,7 +172,7 @@ All steps run on the user's device (section 1): C# for logic, the JS layer for d
    - **How often:** full detection every N frames, cheap line-following in between.
    - **Stabilisation check:** if static court points jitter between frames, stabilisation is on. Then assume the phone partially corrected rolling shutter, and loosen that prior.
 5. **Ball detection and tracking.**
-   - **Detector:** a pretrained TrackNet-style heatmap detector (several consecutive frames in, ball heatmap out), exported to ONNX. Web: onnxruntime-web (WebGPU, WebAssembly fallback) in a Web Worker; MAUI: native ONNX Runtime. Use it as-is first; fine-tune only per the rule above.
+   - **Detector:** a pretrained TrackNet-style heatmap detector (several consecutive frames in, ball heatmap out), exported to ONNX. Web: onnxruntime-web (WebGPU, WebAssembly fallback) in a Web Worker; MAUI (wishlist): native ONNX Runtime. Use it as-is first; fine-tune only per the rule above.
    - **Mask any burned-in overlays** before detection, including score boxes, logos, and blurred areas.
    - **Motion blur:** treat each blur streak's middle as the ball's position and its direction as the direction of travel. Do not depend on streak length, because exposure time is unknown.
    - **Tracking:** a Kalman filter or similar.
@@ -350,7 +346,6 @@ Tests convert both sets into the formats phones produce, then run the same check
 | Browser end-to-end (`tests/ServeLab.E2E`) | Playwright driving the web build: WebCodecs, onnxruntime-web | the production path; both sets, all presets; results must match the .NET runner |
 
 - Browsers: Chromium first; add WebKit and Firefox where Playwright's builds support WebCodecs.
-- MAUI decoders: run the serve clips on a real Android device before the app ships.
 
 ### Core physics tests
 
@@ -387,7 +382,7 @@ Add about ±200–300 rpm of model uncertainty to spin unless the lift coefficie
 
 ## 7. Milestones
 
-1. **Browser speed test first,** then the **solution skeleton** from the template, plus Core physics port, passing the reference-vector tests. Then the Serve Lab running in both the web and MAUI hosts.
+1. **Browser speed test first,** then the **web solution skeleton** (no MAUI), plus Core physics port, passing the reference-vector tests. Then the Serve Lab running in the web host.
    - Speed test: decode a 1080p30 clip (a serve clip upscaled with FFmpeg, section 5) with WebCodecs and run the ball detector through onnxruntime-web, on a Fairphone 4 class phone and a laptop, with WebGPU and with the WebAssembly fallback. Also time one physics fit in AOT-compiled C#.
    - Report ms per frame and the estimated time for a 10-minute video after serve detection. If a phone can't finish in reasonable time, tell the owner before milestone 3 (section 9).
 2. **Validation runner** (section 5) for both video sets, with neutral IDs, the production-format presets, and reports, first against a stub pipeline.
@@ -402,7 +397,13 @@ Add about ±200–300 rpm of model uncertainty to spin unless the lift coefficie
 
    Run the full-video detection test first, as soon as detection produces serve windows. Run the serve clips, then the full videos end-to-end, as soon as the pipeline produces speeds and bounce points. Use the results to identify where tracking or the fit needs improvement.
 4. **Web video flow,** results, session stats, quality score, privacy basics; browser end-to-end tests (section 5) on both sets and all presets.
-5. **MAUI app** using the same RCL, analysing on the device with platform decoders and the native ONNX Runtime.
+### Future wishlist (only after the web version is validated)
+
+Validated = milestone 4 done and the section 5 targets met on both video sets and all presets, including the owner's phone runs.
+
+- **Mobile app:** .NET MAUI Blazor Hybrid (`BlazorWebView`) hosting the same RCL, analysing on the device with platform decoders (MediaCodec / AVFoundation) and the native ONNX Runtime behind the same interfaces. The owner originally asked for "Xamarin with Blazor WebView"; Xamarin reached end of support in May 2024 and .NET MAUI is its successor.
+  - Ask the owner first: target platforms (Android first?).
+  - Validate on a real device with the serve clips before release.
 
 ---
 
@@ -425,4 +426,3 @@ Decided: analysis runs on the device (browser or app); the web host is a standal
 
 1. **If the speed test (milestone 1) is too slow on phones:** smaller or lower-resolution models, a desktop-only web version, or a server worker as fallback.
 2. **Accounts and storage:** history beyond one browser requires sign-in and an API.
-3. **Target platforms for the MAUI app:** Android first?
