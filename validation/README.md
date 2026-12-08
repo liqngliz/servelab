@@ -21,7 +21,7 @@ Both folders are in the handoff folder next to `Source`. Clip and video file nam
 
 1. Copy each video to a neutral name (`video-1.mp4` …) and run serve detection on the whole file. Keep `serve_shot_times.csv` out of the pipeline until scoring.
 2. Score detections against the `Serve` rows (contact within ±0.3 s); count matches to other rows as false positives by `shot`.
-3. Run the measurement steps on the detected windows; join matched serves to `serve_index.csv` through `clip_id`.
+3. Run the measurement steps on the detected windows; join matched serves to `serve_index.csv` through `clip_id`: `svNNN` is data row NNN of the index (`sv001` = first row). `contact_s` in both files is on the full-video timeline.
 
 ## Production-format copies
 

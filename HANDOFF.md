@@ -314,7 +314,7 @@ Two local video sets, plus code-level physics tests. Both sets live outside Git 
   - false positives by shot type (81 backhands, 69 forehands, 3 overheads, 1 lob; their times are approximate, card time − 0.1 s);
   - server end and 1st/2nd agreement on the 34 match serves (practice has no 1st/2nd labels).
 - Starting targets: recall ≥ 95%, precision ≥ 95%, median contact error ≤ 0.1 s.
-- End-to-end: run steps 4–12 on the detected windows, join to `serve_index.csv` through `clip_id`, and compare with the serve-clip results for the same serve. Slicing must not cost accuracy: same targets as the serve clips.
+- End-to-end: run steps 4–12 on the detected windows, join to `serve_index.csv` through `clip_id` (`svNNN` = data row NNN of the index; both files use the full-video timeline for `contact_s`), and compare with the serve-clip results for the same serve. Slicing must not cost accuracy: same targets as the serve clips.
 - Far-end serves (16: rec-match 14, d1-match 2) reported separately.
 - The videos are edited with little dead time between points, so they are easier than raw footage.
 
@@ -388,7 +388,7 @@ Add about ±200–300 rpm of model uncertainty to spin unless the lift coefficie
 ## 7. Milestones
 
 1. **Browser speed test first,** then the **solution skeleton** from the template, plus Core physics port, passing the reference-vector tests. Then the Serve Lab running in both the web and MAUI hosts.
-   - Speed test: decode a 1080p30 clip with WebCodecs and run the ball detector through onnxruntime-web, on a Fairphone 4 class phone and a laptop, with WebGPU and with the WebAssembly fallback. Also time one physics fit in AOT-compiled C#.
+   - Speed test: decode a 1080p30 clip (a serve clip upscaled with FFmpeg, section 5) with WebCodecs and run the ball detector through onnxruntime-web, on a Fairphone 4 class phone and a laptop, with WebGPU and with the WebAssembly fallback. Also time one physics fit in AOT-compiled C#.
    - Report ms per frame and the estimated time for a 10-minute video after serve detection. If a phone can't finish in reasonable time, tell the owner before milestone 3 (section 9).
 2. **Validation runner** (section 5) for both video sets, with neutral IDs, the production-format presets, and reports, first against a stub pipeline.
 3. **Video analysis pipeline:**
