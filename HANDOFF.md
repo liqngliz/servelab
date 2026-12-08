@@ -179,7 +179,19 @@ Input: one uploaded video with many serves, from any phone. The low-end baseline
   - presets;
   - reset.
 
-  Prefill the aim scatter from the user's measured σ.
+  **After an upload,** Serve Lab opens with the user's measured values, all editable:
+
+  | Control | Starting value |
+  |---|---|
+  | Ball speed | mean |
+  | Spin | mean topspin component (lab is 2D, sidespin dropped); marked rough on low-quality uploads (section 3, step 11) |
+  | Contact height | mean |
+  | Target (landing depth inside the service line) | mean over serves that cleared the net |
+  | Aim scatter | σ_true (section 3, step 10); marked uncertain under 25 serves |
+
+  - Values per serve type (section 3, step 10), switchable.
+  - Other controls: Serve Lab defaults.
+  - Reset: back to the measured values.
 - **Units:** km/h and mph.
 - **Privacy** (users are often in Switzerland/EU, so FADP/GDPR applies, and clips may contain minors):
   - consent at upload;
