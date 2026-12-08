@@ -7,8 +7,6 @@ serve_index*.csv
 benchmark-data/
 benchmark-results/
 clips_blurred/
-*.meta.json
-*.info.json
 
 # Photos and video
 *.[jJ][pP][gG]
@@ -27,7 +25,6 @@ clips_blurred/
 *.[wW][eE][bB][mM]
 *.[mM]4[vV]
 *.[aA][vV][iI]
-*.part
 
 # Local build and OS files
 bin/

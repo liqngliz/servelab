@@ -1,6 +1,6 @@
 # Handoff: tennis serve analysis app (web + mobile, shared C#)
 
-You are taking over a project that so far exists as physics research and prototypes. Build a product that lets recreational players upload a phone video of their serves and get back, per serve and per session:
+You are taking over a project that so far exists as physics research and prototypes. Build a product that lets recreational players open a phone video of their serves and get back, per serve and per session:
 
 - ball speed,
 - launch angle,
@@ -11,7 +11,7 @@ You are taking over a project that so far exists as physics research and prototy
 - their **launch-angle scatter**, and from it their likely fault rate,
 - a recommendation for the speed and spin mix that gets them to 90%+ serves in.
 
-Analysis happens **after recording**, not in real time.
+Analysis happens **after recording**, not in real time, **on the user's device**: in the browser for the website, natively in the app. The video never leaves the device.
 
 Read this whole file before writing code. When a decision listed under "Confirm with the owner" comes up, ask before building on it.
 
@@ -24,6 +24,37 @@ Read this whole file before writing code. When a decision listed under "Confirm 
   - a **mobile/desktop app**: **.NET MAUI Blazor Hybrid** (`BlazorWebView`).
 - The owner originally asked for "Xamarin with Blazor WebView". Xamarin reached end of support in May 2024, and BlazorWebView is the .NET MAUI successor of that idea. Use .NET MAUI, and tell the owner in one line in your first message.
 - Start from Microsoft's template, `dotnet new maui-blazor-web` (".NET MAUI Blazor Hybrid and Web App"). It creates a MAUI app, a Blazor Web App and a shared Razor class library (RCL). Use the current LTS .NET.
+- **Web host: standalone Blazor WebAssembly SPA** (`dotnet new blazorwasm`) referencing the RCL, in place of the template's Blazor Web App. Static files only; no analysis server. An API is added only if accounts are (section 9).
+
+### Where code runs in the browser
+
+C# does all analysis logic. A thin JavaScript layer does only the two jobs the browser exposes to JavaScript alone: hardware video decoding and GPU inference.
+
+| Work | Runs as | Reason |
+|---|---|---|
+| Physics, fit, calibration, tracking filters, audio onsets, serve scoring, statistics (`ServeLab.Core`, `ServeLab.Pipeline`) | C# on WebAssembly, AOT-compiled (`RunAOTCompilation`) | CPU-heavy; AOT is faster than the default IL interpreter, at about 2× download size |
+| Video decoding | JS: WebCodecs `VideoDecoder` + an MP4 demuxer (e.g. mp4box.js) | hardware decoder reachable only from JS |
+| Audio decoding | JS: Web Audio `decodeAudioData` | browser decoder |
+| Ball detector and pose model inference | JS: onnxruntime-web, WebGPU backend, WebAssembly backend as fallback | GPU reachable only from JS; the .NET ONNX Runtime package needs native libraries Blazor WebAssembly can't load |
+| Parallel work (decode, inference) | Web Workers | .NET WebAssembly threading (`WasmEnableThreads`) is opt-in in .NET 10 with open runtime bugs: keep .NET single-threaded |
+
+- JS implements only `IVideoSource`, `IAudioSource` and the inference inside `IBallDetector` / `IPoseDetector`. No analysis logic in JS.
+- Interop: coarse calls (a batch of frames or one tensor per call), never per pixel or per detection.
+- Rejected for the browser:
+  - FFmpeg / ffmpeg.wasm: software decoding without FFmpeg's hand-written assembly, single core, LGPL/GPL (FFmpeg is used only by the test runner, section 5);
+  - pure C# decoding or inference: CPU only, one core.
+- Speed order for this workload: hardware decoder + GPU > native CPU, all cores > WebAssembly, several workers > WebAssembly, one core > C# without AOT.
+- Browser baseline (check MDN compatibility data before release):
+
+  | Browser | WebCodecs | WebGPU |
+  |---|---|---|
+  | Chrome / Edge | yes | 113+ |
+  | Safari (macOS, iOS, iPadOS) | full from 26 | 26 |
+  | Firefox desktop | 130+ | 141+ on Windows |
+  | Firefox Android | no | no |
+
+  Without WebGPU, inference falls back to the WebAssembly backend (slower).
+- **MAUI:** .NET runs natively in `BlazorWebView`. Same interfaces, implemented with platform decoders (MediaCodec / AVFoundation) and the native ONNX Runtime.
 
 Proposed layout (adjust if there is a good reason, and say why):
 
@@ -32,14 +63,15 @@ ServeLab.sln
   src/ServeLab.Core/        pure C# (net*), no UI, no platform APIs: physics, fitting, calibration math,
                             tracking filters, audio onset detection, statistics, fault model
   src/ServeLab.Pipeline/    orchestration of analysis stages over interfaces (IVideoSource, IAudioSource,
-                            IBallDetector, ICourtDetector, IPoseDetector); runs on server and, later, on device
+                            IServeDetector, IBallDetector, ICourtDetector, IPoseDetector); runs in the browser (web) and natively (MAUI)
   src/ServeLab.Shared/      RCL: all Razor pages/components (upload, results, session stats, Serve Lab, filming guide)
-  src/ServeLab.Web/         Blazor Web App (SPA) + ASP.NET Core API + background analysis worker
-  src/ServeLab.Maui/        MAUI Blazor Hybrid app hosting the same RCL
-  tools/ServeLab.ClipFetcher/  existing utility with ffprobe metadata for local files
-  validation/               instructions for using the supplied Tier 2b clips
+  src/ServeLab.Web/         standalone Blazor WebAssembly SPA, static files; wwwroot/js: WebCodecs, Web Audio and
+                            onnxruntime-web interop, run in Web Workers
+  src/ServeLab.Maui/        MAUI Blazor Hybrid app hosting the same RCL; platform decoders + native ONNX Runtime
+  validation/               README for the local video sets (section 5); serve_shot_times.csv; serve_labels_template.csv
   tests/ServeLab.Core.Tests/       unit tests incl. reference vectors
-  tests/ServeLab.Validation/       Tier 2b runner and report for the supplied serve clips
+  tests/ServeLab.Validation/       .NET runner for both video sets, production-format conversions (FFmpeg, test-only), reports
+  tests/ServeLab.E2E/              Playwright runs of the web build on both video sets
 ```
 
 Platform-specific work goes behind interfaces in Core/Pipeline, with implementations registered by dependency injection in Web and MAUI. That's the pattern the template already demonstrates.
@@ -95,7 +127,8 @@ Reference implementations are in `reference/`:
 
 | Part | Use | Training? |
 |---|---|---|
-| Ball detection | Pretrained tennis-ball tracker (TrackNet weights, exported to ONNX) | Use Tier 2b results to identify detection problems and evaluate pretrained alternatives if needed. |
+| Serve detection and cutting | Pose + audio onsets + edit cuts, confirmed by the ball tracker | No |
+| Ball detection | Pretrained tennis-ball tracker (TrackNet weights, exported to ONNX) | Use serve-clip results (section 5) to identify detection problems and evaluate pretrained alternatives if needed. |
 | Court lines and net | Classic line detection + known court geometry (or a pretrained court-keypoint model) | No |
 | Player pose and serve timing | Off-the-shelf pose model under a permissive licence | No |
 | Racket and bounce sounds | Signal processing (band-pass, onset detection, gating) | No |
@@ -104,27 +137,52 @@ Reference implementations are in `reference/`:
 
 Reserve the supplied `servelab-data` clips for validation.
 
-Input: one uploaded video with many serves, from any phone. The low-end baseline is a 30 fps, 1080p phone (Fairphone 4 class); 4K30 and 1080p60 are common upgrades.
+Input: one uploaded tennis video from any phone or camera: a basket of serves, a full match, or an edited highlight video, filmed from behind the server (step 10). No separate practice/match modes: one serve detector (step 3) handles all of them. The low-end baseline is a 30 fps, 1080p phone (Fairphone 4 class); 4K30 and 1080p60 are common upgrades.
 
-1. **Probe the file.** Read resolution, rotation flag (portrait clips), codec, frame rate, real per-frame timestamps (cheap phones record at a variable frame rate), audio sample rate, and device model if the file includes it. Adapt every later stage to what was uploaded:
+All steps run on the user's device (section 1): C# for logic, the JS layer for decoding and inference.
+
+1. **Probe the file** (demuxer in the JS layer). Read resolution, rotation flag (portrait clips), codec, frame rate, real per-frame timestamps (cheap phones record at a variable frame rate), audio sample rate, and device model if the file includes it.
+   - **Codec check:** `VideoDecoder.isConfigSupported`. HEVC (iPhone default) has gaps outside Apple platforms, e.g. Firefox on Windows. If unsupported, tell the user (other browser, or re-export as H.264) before any work.
+
+   Adapt every later stage to what was uploaded:
    - **4K:** run the ball detector on full-resolution crops around the predicted ball position.
    - **1080p/720p:** run it on whole frames.
    - **Below 720p or 24 fps, or a ball under about 4 px:** warn the user and lower confidence.
 2. **Decode** frames and audio.
-   - **Server:** FFmpeg via a maintained .NET binding (e.g. FFmpeg.AutoGen or FFMediaToolkit). Check the LGPL/GPL implications.
-   - **MAUI on-device:** later. FFmpegKit was retired in January 2025, so use platform decoders (MediaCodec / AVFoundation) or a maintained binding.
-3. **Court calibration on every frame,** so it works **with or without stabilisation** and with small handheld movement.
+   - **Web:** WebCodecs `VideoDecoder` (hardware) for video, Web Audio for audio, in Web Workers. No FFmpeg.
+   - **MAUI:** platform decoders (MediaCodec / AVFoundation). FFmpegKit was retired in January 2025.
+   - **Memory:** stream frames through each stage; never hold the whole video (one 1080p RGBA frame ≈ 8 MB).
+3. **Serve detection and cutting.** Find every serve and cut it into its own window before the expensive stages. Ball tracking and the fit then run only on those windows (roughly 5–10× less compute on long videos, which decides whether a phone browser can finish), and each serve gets its own result.
+   - **First pass, whole video, low resolution, about 5 fps.** Combine into scored serve candidates:
+     - pose: a person near or behind a baseline with the hitting arm above the head (toss/trophy position);
+     - audio: racket-hit onsets, gated as in step 7;
+     - edit cuts: frame-difference spikes (in highlight videos a point starts right after a cut).
+   - **Confirm each candidate** at full resolution in a short window, with the ball tracker (step 5) and rough court lines at that frame:
+     - a toss: the ball rises above the server's head and comes down;
+     - then a fast ball leaving the server towards the net;
+     - the server is behind the baseline.
+   - **Reject:**
+     - overheads/smashes (near the net, no toss);
+     - tosses caught without a hit;
+     - groundstrokes and volleys in rallies;
+     - warm-up hits that don't start from behind the baseline.
+   - **Serve window:** start when the server's motion begins after standing still, never before the most recent edit cut; end after the bounce or the return (about 1.3–2 s after contact).
+   - **Serve number:** a fault followed soon by another serve from the same server and side = 2nd serve. Detect the serving end (near/far) and track it through end changes.
+   - **Far-end servers** (small in back view, toss hard to see): rely more on audio and on a fast ball arriving towards the camera; lower confidence.
+   - **Output per serve:** start, contact, end, server, end of court, 1st/2nd, confidence. Goes to the review step (section 4), then feeds steps 4–12.
+   - **Code:** `IServeDetector` in `ServeLab.Pipeline`; candidate scoring in `ServeLab.Core`, unit-tested.
+4. **Court calibration on every frame,** so it works **with or without stabilisation** and with small handheld movement.
    - **What to detect:** court line intersections (ground plane, known positions) plus the net-post tops (1.07 m) and the centre strap (0.914 m). Points both on the ground and above it give full camera calibration (focal length and pose) from a single frame. Straight court lines give lens distortion.
    - **How often:** full detection every N frames, cheap line-following in between.
    - **Stabilisation check:** if static court points jitter between frames, stabilisation is on. Then assume the phone partially corrected rolling shutter, and loosen that prior.
-4. **Ball detection and tracking.**
-   - **Detector:** a pretrained TrackNet-style heatmap detector (several consecutive frames in, ball heatmap out), exported to ONNX and run with ONNX Runtime. Use it as-is first; fine-tune only per the rule above.
+5. **Ball detection and tracking.**
+   - **Detector:** a pretrained TrackNet-style heatmap detector (several consecutive frames in, ball heatmap out), exported to ONNX. Web: onnxruntime-web (WebGPU, WebAssembly fallback) in a Web Worker; MAUI: native ONNX Runtime. Use it as-is first; fine-tune only per the rule above.
    - **Mask any burned-in overlays** before detection, including score boxes, logos, and blurred areas.
    - **Motion blur:** treat each blur streak's middle as the ball's position and its direction as the direction of travel. Do not depend on streak length, because exposure time is unknown.
    - **Tracking:** a Kalman filter or similar.
    - **Two passes** (allowed because this is offline): a rough detection first, then a precise one around where the physics predicts the ball.
-5. **Player pose:** server foot position on the court, contact frame, and racket region. Use a pose model under a permissive licence (check: some popular YOLO releases are AGPL). Split the video into individual serves.
-6. **Timing: frames first, sound only if it checks out.**
+6. **Player pose:** server foot position on the court, contact frame, and racket region. Use a pose model under a permissive licence (check: some popular YOLO releases are AGPL), exported to ONNX and run like the ball detector. Runs inside each serve window from step 3.
+7. **Timing: frames first, sound only if it checks out.**
    - **From frames:** the last toss frame and the first frame after the hit bracket the contact moment. Fitting the post-contact path backwards narrows it further.
    - **Search the audio only inside that bracket** for the racket "pop" (band-pass plus onset detection). Accept it only if all of these hold:
      - exactly one clear spike;
@@ -135,27 +193,27 @@ Input: one uploaded video with many serves, from any phone. The low-end baseline
    - **Correct for the sound/picture offset:** estimate it once per video from the serves where frames and sound agree best.
    - **Bounce sound:** handle the same way. Hit-to-bounce time is the biggest accuracy gain for the back view.
    - **If the checks fail:** fall back to frames only (contact time becomes a fitted parameter) and lower the confidence. Phone noise suppression and automatic gain control can blunt transients; expect failures.
-7. **Rolling shutter:** model row read-out time as one extra fit parameter, starting from a per-phone-model value when known, otherwise a typical one.
-8. **Physics-constrained fit, per serve.**
+8. **Rolling shutter:** model row read-out time as one extra fit parameter, starting from a per-phone-model value when known, otherwise a typical one.
+9. **Physics-constrained fit, per serve.**
    - **Unknowns:** contact position (prior from pose/feet), contact height, speed, elevation, azimuth, spin vector (topspin + sidespin), contact time offset, and nuisance parameters.
    - **Data:** 2D ball positions in every frame, the bounce point (on the ground plane, so very precise), and the audio times when accepted.
    - **Method:** minimise reprojection error with Levenberg–Marquardt, a robust loss, and the RK4 model.
    - **Uncertainty:** from the Jacobian, with model uncertainty added. Lift coefficient ±10–20% dominates the spin error.
    - **Session-level calibration:** estimate the sound/picture offset, the read-out time, and optionally a lift-coefficient scale from all serves in the video together.
    - **Initial guess:** optionally a small ML model trained on simulator-generated synthetic serves, mapping 2D track → parameters. The physics fit stays the final answer: summary-feature or ML-only estimates were measured to be 2–6× worse.
-9. **Both camera views are supported.**
-   - **Side-on (preferred):** tripod at the side fence, roughly level with the net.
-   - **Back view (common):** behind the server, about 1.2–1.5 m high.
-     - Accept 1–4 m behind the baseline; closer is better.
-     - Slightly off-centre is better: no occlusion at contact, and sideways movement helps judge distance.
-     - Optional extras: the ball's shadow on sunny days, the ball's size in pixels, and net-tape crossing.
-10. **Session statistics.**
+10. **Camera view: from behind the server (v1).** The filming guide (section 4) asks for this setup:
+    - **Position:** behind the server, 1–4 m behind the baseline (closer is better), slightly off-centre: no occlusion at contact, and sideways movement helps judge distance.
+    - **Height:** tripod at 1.2–1.7 m, or higher but still behind the server (stand, balcony, fence mount) up to about 3.5 m. Higher is as good or better up to about 2.5 m; above about 3.5 m launch-angle error grows again (section 6).
+    - **Tripod:** a steady camera. Handheld video is still analysed (step 4) with lower confidence.
+    - **Optional extras:** the ball's shadow on sunny days, the ball's size in pixels, and net-tape crossing.
+    - **Side-on view:** not requested, supported or validated in v1 (no test data). Its precision is in section 6 for a later version.
+11. **Session statistics.**
     - Per serve: the numbers plus error bars.
     - Means and SDs by serve type (first/second, clustered by speed and spin).
     - **True launch-angle scatter:** σ_true² = σ_observed² − mean(σ_measurement²). Needs about 25–55 serves for ±0.2°; show a confidence interval.
     - Landing map, in/out, net faults.
     - Feed σ_true into the fault model and recommend a speed and spin mix, respecting the player's observed maximum spin.
-11. **Quality score per upload:** built from resolution, fps, ball pixel size, tracking coverage, calibration residual, audio status and camera view.
+12. **Quality score per upload:** built from resolution, fps, ball pixel size, tracking coverage, calibration residual, audio status and camera view.
     - **Low quality:** show spin as a category (flat / medium / heavy), not rpm.
     - **Always:** say what limited the result and how to film better.
 
@@ -163,10 +221,17 @@ Input: one uploaded video with many serves, from any phone. The low-end baseline
 
 ## 4. Product surface (shared RCL)
 
-- **Upload flow:**
-  - filming guide with diagrams of the side and back setups;
-  - "check my clip" pre-flight: the court is found, the ball is visible, the serve is fully in frame;
-  - progress display.
+- **Video flow** (the user picks a video; nothing is uploaded):
+  - **filming guide** with a diagram, shown before the user picks a video. It asks for:
+    - camera behind the server, 1–4 m behind the baseline, slightly off-centre;
+    - a tripod at 1.2–1.7 m, or higher behind the server (stand, balcony, fence mount) up to about 3.5 m;
+    - the server, the near court and the far service boxes in frame (section 3, step 10);
+  - "check my clip" pre-flight: the codec decodes in this browser, the camera is behind the server, the court is found, the ball is visible, the serve is fully in frame;
+  - **serve review** after detection (section 3, step 3), before analysis:
+    - detected serves as thumbnails on a timeline, low-confidence ones pre-flagged;
+    - the user deletes a false serve, adds a missed one (click near the hit), or nudges start/end;
+    - analysis runs only after review;
+  - progress display with time remaining; warn that the tab must stay open and in front (mobile browsers can pause background tabs).
 - **Results per serve:** the 3D/side-view replay with the fitted path, plus the numbers with error bars.
 - **Session page:** scatter, fault-rate estimate, recommendation, and history across sessions.
 - **Serve Lab:** port `reference/serve_lab.html` to Razor components backed by `ServeLab.Core`, so the interactive tool and the analysis share one physics engine. Features to keep:
@@ -184,36 +249,108 @@ Input: one uploaded video with many serves, from any phone. The low-end baseline
   | Control | Starting value |
   |---|---|
   | Ball speed | mean |
-  | Spin | mean topspin component (lab is 2D, sidespin dropped); marked rough on low-quality uploads (section 3, step 11) |
+  | Spin | mean topspin component (lab is 2D, sidespin dropped); marked rough on low-quality uploads (section 3, step 12) |
   | Contact height | mean |
   | Target (landing depth inside the service line) | mean over serves that cleared the net |
-  | Aim scatter | σ_true (section 3, step 10); marked uncertain under 25 serves |
+  | Aim scatter | σ_true (section 3, step 11); marked uncertain under 25 serves |
 
-  - Values per serve type (section 3, step 10), switchable.
+  - Values per serve type (section 3, step 11), switchable.
   - Other controls: Serve Lab defaults.
   - Reset: back to the measured values.
 - **Units:** km/h and mph.
 - **Privacy** (users are often in Switzerland/EU, so FADP/GDPR applies, and clips may contain minors):
-  - consent at upload;
-  - short retention by default;
-  - delete on request;
-  - never use uploads for training without explicit opt-in.
+  - videos are analysed on the device and never uploaded; say so on the screen where the user picks the video;
+  - results stored in the browser (IndexedDB) until accounts exist; the user can delete them;
+  - if accounts are added: consent, short retention by default, delete on request;
+  - never use videos or results for training without explicit opt-in.
 
 ---
 
 ## 5. Validation
 
-### Tier 2b — supplied serve clips
+Two local video sets, plus code-level physics tests. Both sets live outside Git in `serve-app-handoff/servelab-data/serve-benchmark/`, next to `Source`; paths and procedures: [validation/README.md](validation/README.md). Internal testing only: never commit, publish or train on the videos.
 
-Use the 89 serve clips in the local `servelab-data` folder as the sole video validation dataset. See [validation/README.md](validation/README.md) for the clip and index locations and the blind-run procedure. Keep the clips, index, and per-serve results outside Git and reserve the dataset for internal validation.
+| Set | Folder | Content | Answers |
+|---|---|---|---|
+| Serve clips | `clips_blurred/` | 89 clips, one serve each, 2.0–3.5 s: rec-match 25, practice 55, d1-match 9 | `serve_index.csv` (next to the clips) |
+| Full videos | `full_videos/` | 3 edited videos (2:15–3:50) containing the same 89 serves plus 154 other shots | `validation/serve_shot_times.csv` (in Git) |
 
-Use the reference values in the supplied `serve_index.csv` for comparisons. State how many serves the pipeline processed and how many have a usable reference for each metric. Initial agreement targets are:
+- Format of both sets: H.264 High, 1280×720, 30 fps (rec-match, d1-match) or 59 fps (practice); AAC 44.1 kHz stereo.
+- Camera: back view, matching v1 (section 3, step 10): practice low behind the server, rec-match behind the baseline at fence height, d1-match elevated. Exact camera heights are unknown.
+- Overlay: the shot card and mini court (top right) are blurred; the score box (top left) and logo (bottom right) are visible: mask them.
+- Answers come from another app's on-screen overlay, not radar: report agreement, not accuracy. Two speeds are flagged as doubtful in the index notes.
+- Owner's own recordings (radar or raw unedited footage) are the next, harder set: ask for them, label with `validation/serve_labels_template.csv`.
 
-- Speed within ±8 km/h of the indexed value for at least 80% of comparable serves.
-- At least 90% in/fault agreement with the index.
-- Median bounce-position difference of at most 0.5 m on serves with an indexed bounce location.
+### What each set validates
 
-Also report tracking coverage and analysis failures by recording group. Describe comparisons as agreement with the supplied index. Launch angle and spin RPM have no reference values in the index.
+| Section 3 step | Serve clips | Full videos | Compared with |
+|---|---|---|---|
+| 1–2 Probe, decode | all 89 | all 3 | every file decodes; frame timestamps increase |
+| 3 Serve detection and cutting | exactly one serve per clip | main test | `serve_shot_times.csv`: contact time, window, shot type, server end, 1st/2nd |
+| 4 Court calibration | yes | yes | calibration residual (no reference values) |
+| 5 Ball detection and tracking | yes | inside detected windows | tracking coverage; indirectly through speed and bounce |
+| 6 Pose, 7 Timing | yes | yes | contact time (`contact_s − clip_start_s` in the index) |
+| 9 Fit: speed | yes | end-to-end | `speed_kmh` |
+| 9 Fit: bounce position, in/fault | yes | end-to-end | `bounce_from_net_m`, `bounce_from_centre_m`, `result` |
+| 9 Fit: launch angle, spin, contact height | reported | reported | no reference values; no target |
+| 11 Session statistics, 12 Quality score | per recording group | per video | consistency between the two sets |
+
+### Serve clips: measurement
+
+- Run blind: neutral IDs, index kept out of the pipeline until scoring (procedure in validation/README.md).
+- Report how many serves were processed and how many have a usable reference for each metric; tracking coverage and failures by recording group.
+- Starting targets:
+  - speed within ±8 km/h of the index for at least 80% of comparable serves;
+  - at least 90% in/fault agreement;
+  - median bounce-position difference at most 0.5 m on serves with an indexed bounce.
+
+### Full videos: slicing into serves, then end-to-end
+
+- Detection (step 3) on each whole video. Match: detected contact within ±0.3 s of a listed serve.
+- Metrics:
+  - serve recall and precision;
+  - contact-time error;
+  - share of detected windows containing the full hit and the bounce;
+  - false positives by shot type (81 backhands, 69 forehands, 3 overheads, 1 lob; their times are approximate, card time − 0.1 s);
+  - server end and 1st/2nd agreement on the 34 match serves (practice has no 1st/2nd labels).
+- Starting targets: recall ≥ 95%, precision ≥ 95%, median contact error ≤ 0.1 s.
+- End-to-end: run steps 4–12 on the detected windows, join to `serve_index.csv` through `clip_id`, and compare with the serve-clip results for the same serve. Slicing must not cost accuracy: same targets as the serve clips.
+- Far-end serves (16: rec-match 14, d1-match 2) reported separately.
+- The videos are edited with little dead time between points, so they are easier than raw footage.
+
+| Video | Length, format | Serves (far end) | Other shots |
+|---|---|---|---|
+| rec-match | 3:50, 720p30, 4.5-level match highlights | 25 (14) | 109 |
+| practice | 3:40, 720p59, one player serving | 55 (0) | 0 |
+| d1-match | 2:15, 720p30, D1 match highlights at night | 9 (2) | 45 |
+
+### Production formats
+
+Tests convert both sets into the formats phones produce, then run the same checks on the converted copies. Conversion uses FFmpeg inside the test runner only; it never ships. Converted copies go outside Git (`servelab-data/converted/<preset>/`), cached by source file hash and preset.
+
+| Preset | Conversion | Exercises |
+|---|---|---|
+| `h264-1080p30` | upscale to 1920×1080, H.264, AAC 48 kHz, MP4 | low-end baseline phone (section 3) |
+| `h264-4k30` | upscale to 3840×2160 | 4K crop path (step 1) |
+| `hevc-1080p-mov` | HEVC (`hvc1`), MOV container | iPhone default; codec check (step 1) where the browser lacks HEVC |
+| `rotated` | pixels stored rotated 90° with a rotation flag that restores the view | rotation handling (step 1) |
+| `vfr` | jittered and dropped frame timestamps | real per-frame timestamps, not nominal fps (step 1) |
+| `low-bitrate` | heavy compression | robustness of detection and tracking |
+| `audio-48k-mono` | AAC 48 kHz mono | audio decoding and timing (step 7) |
+
+- Keep the source frame rate: 30 fps and 59 fps already cover the 30/60 fps paths; retiming would distort the fit.
+- Upscaling adds pixels, not detail. Converted copies test format handling and consistency; accuracy targets apply to the originals (720p, below the 1080p baseline of section 6).
+- Pass: each copy decodes, or shows the step 1 codec message where the browser lacks the codec; the same serves are detected; each measurement agrees with the original's result within its error bars.
+
+### How the tests run
+
+| Level | Decoding and inference | Use |
+|---|---|---|
+| .NET runner (`tests/ServeLab.Validation`) | test-only FFmpeg `IVideoSource`; native ONNX Runtime | fast iteration over both sets and all presets |
+| Browser end-to-end (`tests/ServeLab.E2E`) | Playwright driving the web build: WebCodecs, onnxruntime-web | the production path; both sets, all presets; results must match the .NET runner |
+
+- Browsers: Chromium first; add WebKit and Firefox where Playwright's builds support WebCodecs.
+- MAUI decoders: run the serve clips on a real Android device before the app ships.
 
 ### Core physics tests
 
@@ -227,9 +364,22 @@ From `reference/fps30.py`, `camera_views.py` and `video_precision.py`. For a 30 
 
 | View | Speed | Launch angle | Spin |
 |---|---|---|---|
-| Side-on | ±0.5–1 km/h | ±0.2–0.4° | ±120–230 rpm |
+| Side-on (not in v1) | ±0.5–1 km/h | ±0.2–0.4° | ±120–230 rpm |
 | Back, 1–4 m behind baseline, with hit-to-bounce sound time | ±1.3–4 km/h | ±0.2–0.4° | ±200–340 rpm |
 | Back, frames only | ±2–7 km/h | ±0.3–0.6° | ±290–770 rpm |
+
+Back-view camera height, from `reference/camera_heights.py` (frames only, ±3 px, brushed 100 km/h 1800 rpm serve, camera 0.8 m off-centre):
+
+| Height | 1 m behind: speed / angle / spin | 4 m behind: speed / angle / spin |
+|---|---|---|
+| 1.2 m | ±2.8 km/h / ±0.41° / ±424 rpm | ±5.5 km/h / ±0.55° / ±635 rpm |
+| 1.5 m | ±2.9 km/h / ±0.37° / ±390 rpm | ±5.3 km/h / ±0.46° / ±565 rpm |
+| 1.7 m | ±2.9 km/h / ±0.34° / ±360 rpm | ±5.1 km/h / ±0.42° / ±516 rpm |
+| 2.5 m | ±2.6 km/h / ±0.29° / ±239 rpm | ±4.2 km/h / ±0.44° / ±356 rpm |
+| 3.5 m | ±2.1 km/h / ±0.38° / ±223 rpm | ±3.4 km/h / ±0.50° / ±296 rpm |
+| 5.0 m | ±1.8 km/h / ±0.47° / ±265 rpm | ±3.0 km/h / ±0.58° / ±292 rpm |
+
+A flat 120 km/h serve follows the same pattern. The model does not check whether the ball stays in frame or is hidden by the server.
 
 Add about ±200–300 rpm of model uncertainty to spin unless the lift coefficient has been calibrated. The scatter is usable whenever per-serve angle error is well below about 1°.
 
@@ -237,19 +387,22 @@ Add about ±200–300 rpm of model uncertainty to spin unless the lift coefficie
 
 ## 7. Milestones
 
-1. **Solution skeleton** from the template, plus Core physics port, passing the reference-vector tests. Then the Serve Lab running in both the web and MAUI hosts.
-2. **Tier 2b runner** for the supplied `servelab-data` clips, with neutral IDs and a report that compares pipeline results with the supplied index.
+1. **Browser speed test first,** then the **solution skeleton** from the template, plus Core physics port, passing the reference-vector tests. Then the Serve Lab running in both the web and MAUI hosts.
+   - Speed test: decode a 1080p30 clip with WebCodecs and run the ball detector through onnxruntime-web, on a Fairphone 4 class phone and a laptop, with WebGPU and with the WebAssembly fallback. Also time one physics fit in AOT-compiled C#.
+   - Report ms per frame and the estimated time for a 10-minute video after serve detection. If a phone can't finish in reasonable time, tell the owner before milestone 3 (section 9).
+2. **Validation runner** (section 5) for both video sets, with neutral IDs, the production-format presets, and reports, first against a stub pipeline.
 3. **Video analysis pipeline:**
    - probe/decode;
+   - serve detection and cutting, plus the serve review timeline in the web UI;
    - court calibration;
-   - pretrained ball detector (ONNX);
-   - pose and segmentation;
+   - pretrained ball detector (ONNX, onnxruntime-web);
+   - pose;
    - audio gating;
    - the fit.
 
-   Run Tier 2b as soon as the pipeline produces speeds and bounce points. Use the results to identify where tracking or the fit needs improvement.
-4. **Web upload flow,** results, session stats, quality score, privacy basics.
-5. **MAUI app** using the same RCL and the API (on-device processing is a later option).
+   Run the full-video detection test first, as soon as detection produces serve windows. Run the serve clips, then the full videos end-to-end, as soon as the pipeline produces speeds and bounce points. Use the results to identify where tracking or the fit needs improvement.
+4. **Web video flow,** results, session stats, quality score, privacy basics; browser end-to-end tests (section 5) on both sets and all presets.
+5. **MAUI app** using the same RCL, analysing on the device with platform decoders and the native ONNX Runtime.
 
 ---
 
@@ -257,18 +410,19 @@ Add about ±200–300 rpm of model uncertainty to spin unless the lift coefficie
 
 - Keep `ServeLab.Core` free of UI and platform dependencies, deterministic, and fully unit-tested.
 - Physics changes must keep the reference vectors passing, or update them with a written reason.
+- C# for all analysis logic; JavaScript only for decoding and model inference, behind the section 1 interfaces.
 - Check the licence of every model and package before adopting it (AGPL/GPL vs commercial use); list them in `THIRD_PARTY.md`.
-- Base reported video results on Tier 2b measurements and identify the supplied index as the comparison reference.
+- Base reported video results on the section 5 sets and name the reference (`serve_index.csv`, `serve_shot_times.csv`).
 - Ask the owner before:
-  - choosing where processing runs;
+  - moving any processing off the device;
   - adding paid services;
   - collecting or storing user data;
   - any step needing video downloads.
 
 ## 9. Confirm with the owner early
 
-1. **Where analysis runs.** The recommendation is a server-side worker for v1, because low-end phones and browsers are too slow for multi-frame ball detection. The alternatives are on-device in MAUI, or in the browser (WebCodecs + onnxruntime-web).
-2. **Hosting and budget:** a GPU or CPU worker.
-3. **Web render mode:** WebAssembly SPA as requested, or Server/Auto.
-4. **Accounts and storage:** session history requires sign-in.
-5. **Target platforms for the MAUI app:** Android first?
+Decided: analysis runs on the device (browser or app); the web host is a standalone Blazor WebAssembly SPA on static hosting (section 1).
+
+1. **If the speed test (milestone 1) is too slow on phones:** smaller or lower-resolution models, a desktop-only web version, or a server worker as fallback.
+2. **Accounts and storage:** history beyond one browser requires sign-in and an API.
+3. **Target platforms for the MAUI app:** Android first?
