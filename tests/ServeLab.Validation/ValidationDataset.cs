@@ -12,7 +12,8 @@ public sealed record ValidationPaths(
     string ClipsBlurredDir,
     string FullVideosDir,
     string ConvertedRoot,
-    string BlindStagingRoot)
+    string BlindStagingRoot,
+    string WasbOnnxModelPath)
 {
     public static ValidationPaths Discover()
     {
@@ -38,7 +39,8 @@ public sealed record ValidationPaths(
             ClipsBlurredDir: Path.Combine(benchmarkRoot, "clips_blurred"),
             FullVideosDir: Path.Combine(benchmarkRoot, "full_videos"),
             ConvertedRoot: Path.Combine(dataRoot, "converted"),
-            BlindStagingRoot: Path.Combine(dataRoot, "blind-staging"));
+            BlindStagingRoot: Path.Combine(dataRoot, "blind-staging"),
+            WasbOnnxModelPath: Path.Combine(dataRoot, "models", "wasb_tennis.onnx"));
     }
 }
 

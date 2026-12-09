@@ -90,7 +90,7 @@ public sealed class FfprobeVideoSource(string mediaId, string filePath) : IVideo
             IsCodecSupported: true);
     }
 
-    public async Task<TimestampCheckResult> VerifyFrameTimestampsAsync(CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<double>> ReadFrameTimestampsAsync(CancellationToken cancellationToken = default)
     {
         var output = await ProcessRunner.RunStdoutAsync(
             "ffprobe",
@@ -112,6 +112,12 @@ public sealed class FfprobeVideoSource(string mediaId, string filePath) : IVideo
                 timestamps.Add(ts);
         }
 
+        return timestamps;
+    }
+
+    public async Task<TimestampCheckResult> VerifyFrameTimestampsAsync(CancellationToken cancellationToken = default)
+    {
+        var timestamps = await ReadFrameTimestampsAsync(cancellationToken);
         if (timestamps.Count == 0)
             return new TimestampCheckResult(0, false, null, null, false);
 
@@ -138,8 +144,16 @@ public sealed class FfprobeVideoSource(string mediaId, string filePath) : IVideo
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         var meta = await ProbeAsync(cancellationToken);
-        var frameByteSize = meta.Width * meta.Height * 4;
+        // FFmpeg auto-applies Display Matrix rotation on decode, swapping width/height for +-90 deg clips.
+        var rotated90 = Math.Abs(meta.RotationDegrees) % 180 == 90;
+        var displayWidth = rotated90 ? meta.Height : meta.Width;
+        var displayHeight = rotated90 ? meta.Width : meta.Height;
+        var frameByteSize = displayWidth * displayHeight * 4;
         var fps = targetFps is > 0 ? targetFps.Value : (meta.NominalFps > 0 ? meta.NominalFps : 30.0);
+
+        IReadOnlyList<double>? realTimestamps = null;
+        if (!startSeconds.HasValue && !endSeconds.HasValue && targetFps is null)
+            realTimestamps = await ReadFrameTimestampsAsync(cancellationToken);
 
         var args = new List<string> { "-v", "error" };
         if (startSeconds.HasValue)
@@ -166,6 +180,11 @@ public sealed class FfprobeVideoSource(string mediaId, string filePath) : IVideo
             args.Add("-vf");
             args.Add($"fps={targetFps.Value}");
         }
+        else
+        {
+            // Emit real stored frames 1:1 without CFR duplication so VFR frames stay aligned with real timestamps.
+            args.AddRange(["-fps_mode", "passthrough"]);
+        }
 
         args.AddRange(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]);
 
@@ -189,7 +208,10 @@ public sealed class FfprobeVideoSource(string mediaId, string filePath) : IVideo
             if (read < frameByteSize)
                 break;
 
-            yield return new VideoFrame(frameIndex, baseTime + frameIndex / fps, meta.Width, meta.Height, buffer);
+            var timestamp = realTimestamps is not null && frameIndex < realTimestamps.Count
+                ? realTimestamps[frameIndex]
+                : baseTime + frameIndex / fps;
+            yield return new VideoFrame(frameIndex, timestamp, displayWidth, displayHeight, buffer);
             frameIndex++;
         }
 
