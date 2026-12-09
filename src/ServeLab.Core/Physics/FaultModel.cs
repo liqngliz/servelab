@@ -1,9 +1,14 @@
 namespace ServeLab.Core.Physics;
 
-public readonly record struct FaultProbabilities(double PNet, double PIn, double PLong);
+public readonly record struct FaultProbabilities(
+    double PNet,
+    double PIn,
+    double PLong,
+    double PLowTail,
+    double PHighTail);
 
 /// <summary>
-/// Gaussian launch-angle fault model (HANDOFF.md section 2).
+/// Gaussian launch-angle fault model (HANDOFF.md section 2 + slow-serve upper-net regime).
 /// </summary>
 public static class FaultModel
 {
@@ -24,21 +29,30 @@ public static class FaultModel
         if (sigmaDeg <= 0.0)
             throw new ArgumentOutOfRangeException(nameof(sigmaDeg), "Aim scatter sigma must be positive.");
 
-        var pNet = NormalCdf((window.LowDeg - aimDeg) / sigmaDeg);
-        var pLong = window.IsFeasible
+        var pLo = NormalCdf((window.LowDeg - aimDeg) / sigmaDeg);
+        var pHi = window.IsFeasible
             ? 1.0 - NormalCdf((window.HighDeg - aimDeg) / sigmaDeg)
-            : 1.0 - pNet;
-        var pIn = window.IsFeasible ? Math.Max(0.0, 1.0 - pNet - pLong) : 0.0;
-        return new FaultProbabilities(pNet, pIn, pLong);
+            : 1.0 - pLo;
+        var pIn = window.IsFeasible ? Math.Max(0.0, 1.0 - pLo - pHi) : 0.0;
+
+        var pNet = window.UpperFaultKind == UpperFaultKind.Net ? pLo + pHi : pLo;
+        var pLong = window.UpperFaultKind == UpperFaultKind.Long ? pHi : 0.0;
+        return new FaultProbabilities(pNet, pIn, pLong, pLo, pHi);
     }
 
+    /// <summary>
+    /// Chance in at the safest rising-side aim a = min((lo + hi)/2, thMax),
+    /// using Phi((hi - a)/sigma) - Phi((lo - a)/sigma) so clamped lobs stay exact.
+    /// </summary>
     public static double BestAimInRate(ServeWindowResult window, double sigmaDeg)
     {
         if (sigmaDeg <= 0.0)
             throw new ArgumentOutOfRangeException(nameof(sigmaDeg), "Aim scatter sigma must be positive.");
 
-        return window.IsFeasible
-            ? Math.Max(0.0, 2.0 * NormalCdf(0.5 * window.WidthDeg / sigmaDeg) - 1.0)
-            : 0.0;
+        if (!window.IsFeasible)
+            return 0.0;
+
+        var aim = window.SafestAimDeg;
+        return Math.Max(0.0, NormalCdf((window.HighDeg - aim) / sigmaDeg) - NormalCdf((window.LowDeg - aim) / sigmaDeg));
     }
 }

@@ -76,14 +76,14 @@ public static class ServeLabSolver
             speedMs: speedMs,
             rpm: state.SpinRpm,
             behindM: state.BehindBaselineM,
-            iterations: 24,
-            dt: 1e-3,
-            minBracketDeg: -25.0,
-            maxBracketDeg: 25.0,
+            iterations: 26,
+            dt: 2e-3,
+            tMax: 8.0,
             enableGravity: state.EnableGravity,
             enableDrag: state.EnableDrag,
             enableMagnus: state.EnableMagnus);
 
+        var maxRange = new MaxRangeResult(window.MaxRangeAngleDeg, window.MaxCarryXM);
         var targetX = PhysicsConstants.XServiceLine - state.DepthInsideServiceLineM;
         var aimDeg = ServePhysics.AimForTargetX(
             contactHeightM: state.ContactHeightM,
@@ -91,17 +91,17 @@ public static class ServeLabSolver
             targetXM: targetX,
             rpm: state.SpinRpm,
             behindM: state.BehindBaselineM,
-            iterations: 24,
-            dt: 1e-3,
-            minBracketDeg: -25.0,
-            maxBracketDeg: 25.0,
+            iterations: 26,
+            dt: 2e-3,
+            tMax: 8.0,
+            precomputedMaxRange: maxRange,
             enableGravity: state.EnableGravity,
             enableDrag: state.EnableDrag,
             enableMagnus: state.EnableMagnus);
 
         var mainOpts = new SimulationOptions(
             Dt: 1e-3,
-            TMax: 3.5,
+            TMax: 8.0,
             XReceiver: rx,
             DoBounce: true,
             RecordPath: true,
@@ -128,11 +128,11 @@ public static class ServeLabSolver
         if (window.IsFeasible)
         {
             var midOpts = mainOpts with { DoBounce = false, RecordPath = false, XReceiver = null };
-            var midSim = ServePhysics.Simulate(pos0, ServePhysics.LaunchVelocity(speedMs, window.MidDeg), omega, midOpts);
-            if (midSim.XLand.HasValue)
+            var safeSim = ServePhysics.Simulate(pos0, ServePhysics.LaunchVelocity(speedMs, window.SafestAimDeg), omega, midOpts);
+            if (safeSim.XLand.HasValue)
             {
                 safe = new SafeTargetResult(
-                    DepthInsideServiceLineM: PhysicsConstants.XServiceLine - midSim.XLand.Value,
+                    DepthInsideServiceLineM: PhysicsConstants.XServiceLine - safeSim.XLand.Value,
                     InRate: FaultModel.BestAimInRate(window, state.AimScatterDeg));
             }
         }
@@ -178,26 +178,48 @@ public static class ServeLabSolver
         return updated;
     }
 
-    public static IReadOnlyList<StandingBackPoint> ComputeStandingBackSweep(ServeLabState state)
+    public static IReadOnlyList<StandingBackPoint> ComputeStandingBackSweep(ServeLabState state, ServeWindowResult? currentWindow = null)
     {
         var surface = CourtSurface.FromKey(state.SurfaceKey);
         var speedMs = state.SpeedKmh / 3.6;
         var rx = PhysicsConstants.XFarBaseline + state.ReceiverBehindBaselineM;
         var omega = ServePhysics.SpinVector(state.SpinRpm);
+
+        // Flight is translation-invariant in x: xLand(d, th) = xLand(0, th) - d, so thMax is identical for every behindM.
+        MaxRangeResult mrAtBaseline;
+        if (currentWindow is { } cw && double.IsFinite(cw.MaxRangeAngleDeg) && double.IsFinite(cw.MaxCarryXM))
+        {
+            mrAtBaseline = new MaxRangeResult(cw.MaxRangeAngleDeg, cw.MaxCarryXM + state.BehindBaselineM);
+        }
+        else
+        {
+            mrAtBaseline = ServePhysics.MaxRange(
+                contactHeightM: state.ContactHeightM,
+                speedMs: speedMs,
+                rpm: state.SpinRpm,
+                behindM: 0.0,
+                dt: 2e-3,
+                tMax: 8.0,
+                enableGravity: state.EnableGravity,
+                enableDrag: state.EnableDrag,
+                enableMagnus: state.EnableMagnus);
+        }
+
         var points = new List<StandingBackPoint>(15);
 
         for (var step = -2; step <= 12; step++)
         {
             var d = step * 0.5;
+            var shiftedMr = new MaxRangeResult(mrAtBaseline.AngleDeg, mrAtBaseline.CarryXM - d);
             var w = ServePhysics.ServeWindow(
                 contactHeightM: state.ContactHeightM,
                 speedMs: speedMs,
                 rpm: state.SpinRpm,
                 behindM: d,
-                iterations: 22,
+                iterations: 20,
                 dt: 2e-3,
-                minBracketDeg: -25.0,
-                maxBracketDeg: 25.0,
+                tMax: 8.0,
+                precomputedMaxRange: shiftedMr,
                 enableGravity: state.EnableGravity,
                 enableDrag: state.EnableDrag,
                 enableMagnus: state.EnableMagnus);
@@ -207,11 +229,11 @@ public static class ServeLabSolver
             {
                 var sim = ServePhysics.Simulate(
                     new Vec3(-d, 0.0, state.ContactHeightM),
-                    ServePhysics.LaunchVelocity(speedMs, w.MidDeg),
+                    ServePhysics.LaunchVelocity(speedMs, w.SafestAimDeg),
                     omega,
                     new SimulationOptions(
                         Dt: 2e-3,
-                        TMax: 3.5,
+                        TMax: 8.0,
                         XReceiver: rx,
                         DoBounce: true,
                         RecordPath: false,

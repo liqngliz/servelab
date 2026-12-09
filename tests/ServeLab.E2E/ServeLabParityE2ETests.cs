@@ -90,6 +90,15 @@ public sealed class ServeLabParityE2ETests(ServeLabWebFixture fixture, ITestOutp
             await blazorPage.Locator("#reset").ClickAsync();
             Assert.Equal(1, await blazorPage.Locator("#pinRows tr").CountAsync());
 
+            // Slow-serve regression check in Razor UI: 45 km/h, 0 rpm, 4.5 m inside, +-1.8 deg -> ~25.2 deg up, ~99% in, long 0%.
+            await blazorPage.Locator("#kmh").FillAsync("45");
+            await blazorPage.Locator("#rpm").FillAsync("0");
+            await blazorPage.Locator("#depth").FillAsync("4.5");
+            await blazorPage.Locator("#sig").FillAsync("1.8");
+            Assert.Equal("25.2° up", (await blazorPage.Locator("#rTh").InnerTextAsync()).Trim());
+            Assert.Equal("99%", (await blazorPage.Locator("#pIn").InnerTextAsync()).Trim());
+            Assert.Contains("long 0%", (await blazorPage.Locator("#pSplit").InnerTextAsync()).Trim(), StringComparison.Ordinal);
+
             Assert.False(await blazorPage.Locator("#blazor-error-ui").IsVisibleAsync());
             Assert.Empty(externalRequests);
             Assert.Empty(pageErrors);

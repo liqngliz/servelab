@@ -164,8 +164,11 @@
                             const double mTop = 34.0;
                             double Xm(double a) => mPad + (a - a0) / (a1 - a0) * (mw - 2 * mPad);
                             double G(double a) => Math.Exp(-0.5 * Math.Pow((a - _sol.AimDeg) / sg, 2));
-                            var tickStep = (a1 - a0) > 12 ? 4 : (a1 - a0) > 6 ? 2 : 1;
+                            var tickStep = (a1 - a0) > 24 ? 10 : (a1 - a0) > 12 ? 4 : (a1 - a0) > 6 ? 2 : 1;
                             var firstTick = Math.Ceiling(a0 / tickStep) * tickStep;
+                            var upperIsNet = _sol.Window.UpperFaultKind == UpperFaultKind.Net;
+                            var upperFill = upperIsNet ? "var(--net)" : "var(--long)";
+                            var upperLabel = upperIsNet ? "net " : "long ";
                         }
                         <svg id="margin" viewBox="0 0 430 190" preserveAspectRatio="xMidYMid meet">
                             <path d="@BuildGaussianArea(a0, lo, Xm, G, mBase, mTop)" fill="var(--net)" opacity=".85" />
@@ -173,7 +176,7 @@
                             {
                                 <path d="@BuildGaussianArea(lo, hi, Xm, G, mBase, mTop)" fill="var(--in)" opacity=".85" />
                             }
-                            <path d="@BuildGaussianArea(hi, a1, Xm, G, mBase, mTop)" fill="var(--long)" opacity=".85" />
+                            <path d="@BuildGaussianArea(hi, a1, Xm, G, mBase, mTop)" fill="@upperFill" opacity=".85" />
                             <line x1="@F(mPad)" x2="@F(mw - mPad)" y1="@F(mBase)" y2="@F(mBase)" stroke="var(--line)" />
                             <line x1="@F(Xm(_sol.AimDeg))" x2="@F(Xm(_sol.AimDeg))" y1="@F(mTop - 8)" y2="@F(mBase)" stroke="var(--ink)" stroke-dasharray="3 3" />
                             @SvgText(Xm(_sol.AimDeg), mTop - 14, $"aim {FormatAngle(_sol.AimDeg)}", "middle", "var(--ink)", 14)
@@ -184,15 +187,15 @@
                             }
                             @SvgText(mPad, mh - 4, "down", "start", "var(--ink)", 14)
                             @SvgText(mw - mPad, mh - 4, "up", "end", "var(--ink)", 14)
-                            @if (_sol.Odds.PNet > 0.005)
+                            @if (_sol.Odds.PLowTail > 0.005)
                             {
                                 var xm = Math.Clamp(Xm(0.5 * (a0 + lo)), 40, mw - 40);
-                                @SvgText(xm, mTop + 4, $"net {Pct(_sol.Odds.PNet)}", "middle", "var(--net)", 15, 600)
+                                @SvgText(xm, mTop + 4, $"net {Pct(_sol.Odds.PLowTail)}", "middle", "var(--net)", 15, 600)
                             }
-                            @if (_sol.Odds.PLong > 0.005)
+                            @if (_sol.Odds.PHighTail > 0.005)
                             {
                                 var xm = Math.Clamp(Xm(0.5 * (hi + a1)), 40, mw - 40);
-                                @SvgText(xm, mTop + 4, $"long {Pct(_sol.Odds.PLong)}", "middle", "var(--long)", 15, 600)
+                                @SvgText(xm, mTop + 4, $"{upperLabel}{Pct(_sol.Odds.PHighTail)}", "middle", upperFill, 15, 600)
                             }
                         </svg>
                     </div>
@@ -305,7 +308,7 @@
                 <div class="lab-ctl">
                     <label for="sig">Your aim scatter <output id="oSig">±@F2(_state.AimScatterDeg)°</output></label>
                     <input type="range" id="sig" min="0.25" max="3" step="0.05" value="@F(_state.AimScatterDeg)" @oninput="OnScatterInput" />
-                    <small>Typical miss in launch angle. About ±1° is a steady day, ±1.5° a normal one, ±2° shaky.</small>
+                    <small>Launch-angle scatter only (ball-speed spread not modelled yet — high in-rates on very slow serves are optimistic). About ±1° steady, ±1.5° normal, ±2° shaky.</small>
                 </div>
             </fieldset>
 
@@ -332,7 +335,7 @@
                 <div class="lab-ctl">
                     <label for="back">Contact behind baseline <output id="oBack">@F1(_state.BehindBaselineM) m</output></label>
                     <input type="range" id="back" min="-1" max="6" step="0.1" value="@F(_state.BehindBaselineM)" @oninput="OnBackInput" />
-                    <small>Negative means inside the court, from jumping forward.</small>
+                    <small>Negative means jumping into the court (legal; rec players rarely exceed 0.3–0.5 m inside).</small>
                 </div>
             </fieldset>
 
@@ -361,7 +364,7 @@
         <summary>How the lab works</summary>
         <p>Each serve is integrated in small time steps (RK4) with gravity, air drag and spin lift. Drag and lift coefficients follow Štěpánek (1988) for spinning tennis balls. The ball is 57.7 g and 6.7 cm across, and the net is 0.914 m at the centre strap, so this is a serve down the T. A serve is in when the ball's centre lands inside the outer edge of the service line.</p>
         <p>The bounce uses a coefficient of restitution and a friction coefficient: the ball either slides or grips. Approximate values are hard 0.75 / 0.6, clay 0.78 / 0.8 and grass 0.70 / 0.45. Spin decay in flight is ignored.</p>
-        <p>The chance in only counts errors in launch angle (up and down), spread as a bell curve with your aim scatter. Sideways misses, speed errors and wind are not counted, so a real in-rate will be somewhat lower. The presets for "you" use 2.35 m contact, a 120 km/h flat top speed and a 1800 rpm spin limit.</p>
+        <p>The chance in only counts errors in launch angle (up and down), spread as a bell curve with your aim scatter. Sideways misses, ball-speed spread (important on slow serves, where ±5 km/h shifts landing by ~2 m), and wind are not counted, so a real in-rate—especially on slow serves—will be lower. The presets for "you" use 2.35 m contact, a 120 km/h flat top speed and a 1800 rpm spin limit.</p>
     </details>
 </div>
 
@@ -420,7 +423,7 @@
     {
         _sol = ServeLabSolver.Solve(_state);
         if (recomputeSweep)
-            _sweep = ServeLabSolver.ComputeStandingBackSweep(_state);
+            _sweep = ServeLabSolver.ComputeStandingBackSweep(_state, _sol.Window);
     }
 
     private async Task SaveAsync()

@@ -1,5 +1,13 @@
 namespace ServeLab.Core.Physics;
 
+public enum UpperFaultKind
+{
+    Long,
+    Net
+}
+
+public readonly record struct MaxRangeResult(double AngleDeg, double CarryXM);
+
 public readonly record struct SimulationOptions(
     double Dt = 1e-3,
     double TMax = 2.0,
@@ -37,19 +45,31 @@ public sealed record SimulationResult(
     double? XSecondBounce,
     IReadOnlyList<Vec3>? Path);
 
-public readonly record struct ServeWindowResult(double LowDeg, double HighDeg)
+public readonly record struct ServeWindowResult(
+    double LowDeg,
+    double HighDeg,
+    UpperFaultKind UpperFaultKind = UpperFaultKind.Long,
+    double MaxRangeAngleDeg = double.NaN,
+    double MaxCarryXM = double.NaN)
 {
     public bool IsFeasible => HighDeg > LowDeg;
     public double WidthDeg => HighDeg - LowDeg;
     public double MidDeg => 0.5 * (LowDeg + HighDeg);
+    public double SafestAimDeg => double.IsFinite(MaxRangeAngleDeg)
+        ? Math.Min(MidDeg, MaxRangeAngleDeg)
+        : MidDeg;
 }
 
 /// <summary>
-/// 3D tennis serve flight and bounce physics ported from reference/serve_sim.py.
+/// 3D tennis serve flight and bounce physics ported from reference/serve_sim.py
+/// with corrected golden-section max-range and two-regime launch-window search.
 /// Coordinates: +x down court, +y server's left, +z up; +y spin = topspin.
 /// </summary>
 public static class ServePhysics
 {
+    private const double GoldenRatioConj = 0.6180339887498949;
+    private const double GoldenRatioComp = 1.0 - GoldenRatioConj;
+
     public static (double Cd, double Cl) AeroCoeffs(double speedMs, double omegaPerpRadS)
     {
         var s = speedMs > 0.0 ? PhysicsConstants.Radius * omegaPerpRadS / Math.Max(speedMs, 1e-9) : 0.0;
@@ -316,6 +336,75 @@ public static class ServePhysics
             Path: path);
     }
 
+    /// <summary>
+    /// Finds the launch angle that maximizes carry distance via golden-section search on [-30, +70] deg.
+    /// A missing landing (flew past tMax) is treated as 1000 m (very long), never short.
+    /// </summary>
+    public static MaxRangeResult MaxRange(
+        double contactHeightM,
+        double speedMs,
+        double rpm = 0.0,
+        double tiltDeg = 0.0,
+        double behindM = 0.0,
+        double dt = 1e-3,
+        double tMax = 8.0,
+        bool enableGravity = true,
+        bool enableDrag = true,
+        bool enableMagnus = true)
+    {
+        var pos0 = new Vec3(-behindM, 0.0, contactHeightM);
+        var omega = SpinVector(rpm, tiltDeg);
+        var opts = new SimulationOptions(
+            Dt: dt,
+            TMax: tMax,
+            XReceiver: null,
+            DoBounce: false,
+            RecordPath: false,
+            EnableGravity: enableGravity,
+            EnableDrag: enableDrag,
+            EnableMagnus: enableMagnus);
+
+        double EvalCarry(double thetaDeg)
+        {
+            var r = Simulate(pos0, LaunchVelocity(speedMs, thetaDeg), omega, opts);
+            return r.XLand ?? 1e3;
+        }
+
+        double a = -30.0, b = 70.0;
+        var m1 = a + (b - a) * GoldenRatioComp;
+        var m2 = a + (b - a) * GoldenRatioConj;
+        var f1 = EvalCarry(m1);
+        var f2 = EvalCarry(m2);
+
+        for (var i = 0; i < 40; i++)
+        {
+            if (f1 < f2)
+            {
+                a = m1;
+                m1 = m2;
+                f1 = f2;
+                m2 = a + (b - a) * GoldenRatioConj;
+                f2 = EvalCarry(m2);
+            }
+            else
+            {
+                b = m2;
+                m2 = m1;
+                f2 = f1;
+                m1 = a + (b - a) * GoldenRatioComp;
+                f1 = EvalCarry(m1);
+            }
+        }
+
+        var th = 0.5 * (a + b);
+        return new MaxRangeResult(th, EvalCarry(th));
+    }
+
+    /// <summary>
+    /// Computes the launch-angle window [LowDeg, HighDeg] that clears the net and lands in the service box.
+    /// Below the max-range angle, carry and net clearance both increase with angle.
+    /// If max carry cannot reach xLim, the upper edge is a steep lob falling back into the net (UpperFaultKind.Net).
+    /// </summary>
     public static ServeWindowResult ServeWindow(
         double contactHeightM,
         double speedMs,
@@ -325,10 +414,10 @@ public static class ServePhysics
         double netMarginM = 0.0,
         double depthMarginM = 0.0,
         double netHeightM = PhysicsConstants.NetHeightCentre,
-        int iterations = 22,
+        int iterations = 26,
         double dt = 1e-3,
-        double minBracketDeg = -25.0,
-        double maxBracketDeg = 15.0,
+        double tMax = 8.0,
+        MaxRangeResult? precomputedMaxRange = null,
         bool enableGravity = true,
         bool enableDrag = true,
         bool enableMagnus = true)
@@ -339,7 +428,7 @@ public static class ServePhysics
         var xLim = PhysicsConstants.XServiceLine - depthMarginM;
         var opts = new SimulationOptions(
             Dt: dt,
-            TMax: 3.5,
+            TMax: tMax,
             XReceiver: null,
             DoBounce: false,
             RecordPath: false,
@@ -347,26 +436,57 @@ public static class ServePhysics
             EnableDrag: enableDrag,
             EnableMagnus: enableMagnus);
 
-        double loA = minBracketDeg, hiA = maxBracketDeg;
-        double loB = minBracketDeg, hiB = maxBracketDeg;
+        SimulationResult FlyAt(double thetaDeg) => Simulate(pos0, LaunchVelocity(speedMs, thetaDeg), omega, opts);
+        bool Clears(double thetaDeg) => (FlyAt(thetaDeg).ZNet ?? -1.0) >= zNeed;
+
+        var mr = precomputedMaxRange ?? MaxRange(contactHeightM, speedMs, rpm, tiltDeg, behindM, dt, tMax, enableGravity, enableDrag, enableMagnus);
+        double a0 = -30.0, a1 = mr.AngleDeg;
+        if (!Clears(a1))
+            return new ServeWindowResult(a1, a1, UpperFaultKind.Long, mr.AngleDeg, mr.CarryXM);
 
         for (var i = 0; i < iterations; i++)
         {
-            var ma = 0.5 * (loA + hiA);
-            var mb = 0.5 * (loB + hiB);
-
-            var ra = Simulate(pos0, LaunchVelocity(speedMs, ma), omega, opts);
-            if ((ra.ZNet ?? -1.0) >= zNeed) hiA = ma;
-            else loA = ma;
-
-            var rb = Simulate(pos0, LaunchVelocity(speedMs, mb), omega, opts);
-            if ((rb.XLand ?? 1e9) <= xLim) loB = mb;
-            else hiB = mb;
+            var m = 0.5 * (a0 + a1);
+            if (Clears(m)) a1 = m;
+            else a0 = m;
         }
 
-        return new ServeWindowResult(hiA, loB);
+        var lo = a1;
+        double hi;
+        UpperFaultKind hiKind;
+        if (mr.CarryXM > xLim)
+        {
+            double b0 = lo, b1 = mr.AngleDeg;
+            for (var i = 0; i < iterations; i++)
+            {
+                var m = 0.5 * (b0 + b1);
+                var r = FlyAt(m);
+                if (r.XLand.HasValue && r.XLand.Value <= xLim) b0 = m;
+                else b1 = m;
+            }
+            hi = b0;
+            hiKind = UpperFaultKind.Long;
+        }
+        else
+        {
+            double b0 = mr.AngleDeg, b1 = 89.0;
+            for (var i = 0; i < iterations; i++)
+            {
+                var m = 0.5 * (b0 + b1);
+                if (Clears(m)) b0 = m;
+                else b1 = m;
+            }
+            hi = b0;
+            hiKind = UpperFaultKind.Net;
+        }
+
+        return new ServeWindowResult(lo, hi, hiKind, mr.AngleDeg, mr.CarryXM);
     }
 
+    /// <summary>
+    /// Finds the launch angle on the rising side of the carry curve [-30, thMax] that lands at targetXM,
+    /// or returns thMax when targetXM exceeds max carry.
+    /// </summary>
     public static double AimForTargetX(
         double contactHeightM,
         double speedMs,
@@ -374,19 +494,23 @@ public static class ServePhysics
         double rpm = 0.0,
         double tiltDeg = 0.0,
         double behindM = 0.0,
-        int iterations = 24,
+        int iterations = 26,
         double dt = 1e-3,
-        double minBracketDeg = -25.0,
-        double maxBracketDeg = 25.0,
+        double tMax = 8.0,
+        MaxRangeResult? precomputedMaxRange = null,
         bool enableGravity = true,
         bool enableDrag = true,
         bool enableMagnus = true)
     {
+        var mr = precomputedMaxRange ?? MaxRange(contactHeightM, speedMs, rpm, tiltDeg, behindM, dt, tMax, enableGravity, enableDrag, enableMagnus);
+        if (targetXM >= mr.CarryXM)
+            return mr.AngleDeg;
+
         var pos0 = new Vec3(-behindM, 0.0, contactHeightM);
         var omega = SpinVector(rpm, tiltDeg);
         var opts = new SimulationOptions(
             Dt: dt,
-            TMax: 3.5,
+            TMax: tMax,
             XReceiver: null,
             DoBounce: false,
             RecordPath: false,
@@ -394,16 +518,16 @@ public static class ServePhysics
             EnableDrag: enableDrag,
             EnableMagnus: enableMagnus);
 
-        double lo = minBracketDeg, hi = maxBracketDeg;
+        double a0 = -30.0, a1 = mr.AngleDeg;
         for (var i = 0; i < iterations; i++)
         {
-            var mid = 0.5 * (lo + hi);
-            var r = Simulate(pos0, LaunchVelocity(speedMs, mid), omega, opts);
-            if ((r.XLand ?? 1e9) < targetXM) lo = mid;
-            else hi = mid;
+            var m = 0.5 * (a0 + a1);
+            var r = Simulate(pos0, LaunchVelocity(speedMs, m), omega, opts);
+            if (r.XLand.HasValue && r.XLand.Value < targetXM) a0 = m;
+            else a1 = m;
         }
 
-        return 0.5 * (lo + hi);
+        return 0.5 * (a0 + a1);
     }
 
     public static double MaxSpeedMs(
