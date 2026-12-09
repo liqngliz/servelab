@@ -50,7 +50,12 @@ C# does all analysis logic. A thin JavaScript layer does only the two jobs the b
   | Firefox desktop | 130+ | 141+ on Windows |
   | Firefox Android | no | no |
 
-  Without WebGPU, inference falls back to the WebAssembly backend (slower).
+  Without WebGPU, inference falls back to the WebAssembly backend (measured ~25× slower single-threaded on desktop Chrome).
+- **Minimum device requirements (updated after Milestone 1 speed test with `WASB-SBDT` FP32 ONNX):**
+  - **Hard browser floor:** WebCodecs (`VideoDecoder`), Web Audio, Web Workers, WebAssembly SIMD, IndexedDB (`Chrome/Edge 113+`, `Safari 26+`, `Firefox desktop 130+`).
+  - **Full sessions (10+ min videos):** WebGPU-capable device with ≥ 4 GB RAM (≥ 6 GB for 4K/long sessions) — desktop/laptop with WebGPU, or mid-range 2022+ phone (e.g. iPhone 13+ / Safari 26, Android Snapdragon 7+ Gen 2 / 8 Gen 1+ / Tensor G2+ on Chrome 113+).
+  - **Lower-end or non-WebGPU devices (e.g. Fairphone 4 class, Firefox desktop WASM fallback):** recommend **short clips** (individual serves or 1–2 min baskets of a few serves) or analysing on a desktop browser; show an upfront pre-flight advisory when WebGPU is absent or a long video is picked on a constrained device.
+  - **Future levers to lower the hardware floor:** FP16 WebGPU export of `wasb_tennis.onnx`, and optional multi-threaded WASM (`COOP`/`COEP` headers) + INT8 quantization.
 - **MAUI (wishlist):** .NET runs natively in `BlazorWebView`. Same interfaces, implemented with platform decoders (MediaCodec / AVFoundation) and the native ONNX Runtime.
 
 Proposed layout (adjust if there is a good reason, and say why):
@@ -133,7 +138,7 @@ Reference implementations are in `reference/`:
 
 Reserve the supplied `servelab-data` clips for validation.
 
-Input: one uploaded tennis video from any phone or camera: a basket of serves, a full match, or an edited highlight video, filmed from behind the server (step 10). No separate practice/match modes: one serve detector (step 3) handles all of them. The low-end baseline is a 30 fps, 1080p phone (Fairphone 4 class); 4K30 and 1080p60 are common upgrades.
+Input: one uploaded tennis video from any phone or camera: a basket of serves, a full match, or an edited highlight video, filmed from behind the server (step 10). No separate practice/match modes: one serve detector (step 3) handles all of them. Video quality baseline is 1080p30 (4K30 and 1080p60 are common upgrades); full 10+ min sessions target mid-range WebGPU phones or desktop, while lower-end/non-WebGPU devices are guided to short clips (section 1).
 
 All steps run on the user's device (section 1): C# for logic, the JS layer for decoding and inference.
 
@@ -222,7 +227,7 @@ All steps run on the user's device (section 1): C# for logic, the JS layer for d
     - camera behind the server, 1–4 m behind the baseline, slightly off-centre;
     - a tripod at 1.2–1.7 m, or higher behind the server (stand, balcony, fence mount) up to about 3.5 m;
     - the server, the near court and the far service boxes in frame (section 3, step 10);
-  - "check my clip" pre-flight: the codec decodes in this browser, the camera is behind the server, the court is found, the ball is visible, the serve is fully in frame;
+  - "check my clip" pre-flight: the codec decodes in this browser, device capability check (if WebGPU is unavailable or the device is slow, advise short clips of a few serves or a desktop browser before processing a long video), the camera is behind the server, the court is found, the ball is visible, the serve is fully in frame;
   - **serve review** after detection (section 3, step 3), before analysis:
     - detected serves as thumbnails on a timeline, low-confidence ones pre-flagged;
     - the user deletes a false serve, adds a missed one (click near the hit), or nudges start/end;
@@ -385,7 +390,7 @@ Add about ±200–300 rpm of model uncertainty to spin unless the lift coefficie
 1. **Web solution skeleton, validation TDD harness, browser speed test, Core physics port, and Serve Lab** (no MAUI):
    - **Solution skeleton + pipeline contracts:** all 7 projects from section 1 (`ServeLab.Core`, `ServeLab.Pipeline`, `ServeLab.Shared`, `ServeLab.Web`, `ServeLab.Core.Tests`, `ServeLab.Validation`, `ServeLab.E2E`), pipeline interfaces (`IVideoSource`, `IAudioSource`, `IServeDetector`, `IBallDetector`, `ICourtDetector`, `IPoseDetector`) and a stub pipeline, with `RunAOTCompilation=true` in Release for `ServeLab.Web`.
    - **Validation and benchmark harness ahead of the pipeline (`ServeLab.Validation`, TDD):** moved forward from milestone 2 so video-splitting and per-serve measurement targets from section 5 are fixed in code before CV/ML work begins — blind dataset verification, neutral-ID staging outside Git, FFmpeg 7-preset converter cached outside Git (`servelab-data/converted/<preset>/`), full-video serve-splitting and clip-measurement scorers with section 5 target thresholds, scorer self-tests, and a red-baseline run against the stub pipeline.
-   - **Browser speed test:** decode a 1080p30 clip (reusing the `h264-1080p30` preset) with WebCodecs and run the approved ball detector through onnxruntime-web, on a laptop (desktop Chrome) and later on a Fairphone 4 class phone and iPhone/Safari 26 (phone runs deferred for now per owner decision), with WebGPU and with the WebAssembly fallback. Report ms per frame and the estimated time for a 10-minute video after serve detection. If a phone can't finish in reasonable time once tested, tell the owner before milestone 3 (section 9).
+   - **Browser speed test:** decode a 1080p30 clip (reusing the `h264-1080p30` preset) with WebCodecs and run the approved ball detector (`nttcom/WASB-SBDT` MIT, exported to `wasb_tennis.onnx`) through onnxruntime-web, with WebGPU and WebAssembly backends. Desktop Chrome baseline measured on Apple M4 Pro (Chrome 158): decode `1.19 ms/frame`, WebGPU `14.74 ms/frame` (`32–61 s` estimated for 10-min video after serve detection), 1-thread WASM `372.90 ms/frame` (`11–22 min` estimated), AOT C# simulation `0.626 ms/serve`, window bisection `13.860 ms/window`. Real phone runs are deferred; minimum requirements updated in section 1 (mid-range WebGPU phone for full sessions, short clips recommended for lower-end/non-WebGPU devices).
    - **Core physics port:** port `reference/serve_sim.py` into `ServeLab.Core`, pass all 7 `reference/reference_vectors.json` cases, and time one full serve simulation and one window bisection in AOT-compiled C# (full physics fit timed in milestone 3).
    - **Serve Lab:** port `reference/serve_lab.html` into `ServeLab.Shared` hosted in `ServeLab.Web` backed by `ServeLab.Core`, verified against `reference/serve_lab.html` via `ServeLab.E2E`.
 2. **Validation runner integration:** wire the test-only FFmpeg `IVideoSource` and native ONNX Runtime runners into `ServeLab.Validation` across both video sets and all 7 production-format presets (harness, neutral IDs, converter, and scorers already built in milestone 1).
