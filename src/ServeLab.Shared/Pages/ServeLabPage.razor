@@ -119,7 +119,7 @@
 
             <div class="lab-sticky" id="sticky">
                 <span>@Pct(_sol.Odds.PIn) in</span>
-                <span>@F0(_state.SpeedKmh) km/h · @F0(_state.SpinRpm) rpm</span>
+                <span>@F0(SimulationSpeedKmh) km/h · @F0(_state.SpinRpm) rpm</span>
                 <span>@(!_sol.HitsNet && _sol.Main.ZReceiver.HasValue ? $"{F2(_sol.Main.ZReceiver.Value)} m at receiver" : "")</span>
             </div>
 
@@ -315,9 +315,50 @@
             <fieldset>
                 <legend>Serve</legend>
                 <div class="lab-ctl">
-                    <label for="kmh">Ball speed <output id="oKmh">@F0(_state.SpeedKmh) km/h · @Math.Round(_state.SpeedKmh / 1.609) mph</output></label>
-                    <input type="range" id="kmh" min="40" max="250" step="1" value="@F(_state.SpeedKmh)" @oninput="OnSpeedInput" />
+                    <label for="kmh">Ball speed <output id="oKmh">@F0(SimulationSpeedKmh) km/h · @Math.Round(SimulationSpeedKmh / 1.609) mph</output></label>
+                    <input type="range" id="kmh" min="@MinLabSpeed" max="@MaxLabSpeed" step="1" value="@F(SimulationSpeedKmh)" @oninput="OnSpeedInput" />
                 </div>
+                <details class="lab-calibration">
+                    <summary>Speed calibration</summary>
+                    <div class="lab-tog">
+                        <label><input type="checkbox" id="speed-calibration-enabled" @bind="_calibrationEnabled" @bind:after="RecomputeCalibration" />Use calibration</label>
+                    </div>
+                    <div class="lab-ctl">
+                        <label for="speed-calibration-target">Fitted speed to simulate (km/h)</label>
+                        <input type="number" id="speed-calibration-target" min="@MinLabSpeed" max="@MaxLabSpeed" step="any"
+                               @bind="_fittedSpeedKmh" @bind:after="RecomputeCalibration" />
+                        <small>Use the ball speed slider or a preset to switch back to a manual speed.</small>
+                    </div>
+                    <div class="lab-calibration-pair">
+                        <div class="lab-ctl">
+                            <label for="speed-calibration-fit">Fitted (km/h)</label>
+                            <input type="number" id="speed-calibration-fit" min="@MinLabSpeed" max="@MaxLabSpeed" step="any" @bind="_pairFittedKmh" />
+                        </div>
+                        <div class="lab-ctl">
+                            <label for="speed-calibration-reference">Reference (km/h)</label>
+                            <input type="number" id="speed-calibration-reference" min="@MinLabSpeed" max="@MaxLabSpeed" step="any" @bind="_pairReferenceKmh" />
+                        </div>
+                    </div>
+                    <div class="lab-ctl">
+                        <small>Pair the fitted speed with an independent reading for the same serve, such as radar.</small>
+                    </div>
+                    <button type="button" class="lab-btn ghost" @onclick="AddCalibrationPair">Add pair</button>
+                    @if (_calibrationReadings.Count > 0)
+                    {
+                        <ul class="lab-calibration-readings" aria-label="Calibration pairs">
+                            @foreach (var (reading, index) in _calibrationReadings.Select((reading, index) => (reading, index)))
+                            {
+                                <li>
+                                    <span>@F1(reading.FittedKmh) → @F1(reading.ReferenceKmh) km/h</span>
+                                    <button type="button" class="lab-chip" aria-label="Remove calibration pair @(index + 1)" @onclick="() => RemoveCalibrationPair(index)">Remove</button>
+                                </li>
+                            }
+                        </ul>
+                    }
+                    <div class="lab-ctl" role="status" id="speed-calibration-status">
+                        <small>@CalibrationStatus</small>
+                    </div>
+                </details>
                 <div class="lab-ctl">
                     <label for="rpm">Spin <output id="oRpm">@F0(_state.SpinRpm) rpm</output></label>
                     <input type="range" id="rpm" min="-1500" max="5000" step="50" value="@F(_state.SpinRpm)" @oninput="OnSpinInput" />
@@ -371,11 +412,46 @@
 @code {
     private static readonly string[] PinColors = ["#ff8fb1", "#7fe3ff", "#ffb347", "#c9a7ff"];
     private const string StorageKey = "servelab";
+    private const int MinLabSpeed = 40;
+    private const int MaxLabSpeed = 250;
 
     private ServeLabState _state = ServeLabState.Default;
     private ServeLabSolution _sol = null!;
     private IReadOnlyList<StandingBackPoint> _sweep = [];
     private readonly List<PinnedServe> _pins = [];
+    private readonly List<ServeSpeedReading> _calibrationReadings = [];
+    private bool _calibrationEnabled = true;
+    private double? _fittedSpeedKmh;
+    private double? _pairFittedKmh;
+    private double? _pairReferenceKmh;
+    private double? _calibrationMultiplier;
+    private string? _calibrationError;
+
+    private double SimulationSpeedKmh => InLabSpeedRange(_fittedSpeedKmh)
+        ? Math.Clamp(_fittedSpeedKmh!.Value * (_calibrationEnabled ? _calibrationMultiplier ?? 1.0 : 1.0), MinLabSpeed, MaxLabSpeed)
+        : _state.SpeedKmh;
+
+    private string CalibrationStatus
+    {
+        get
+        {
+            if (_calibrationError is not null)
+                return _calibrationError;
+            if (_fittedSpeedKmh.HasValue && !InLabSpeedRange(_fittedSpeedKmh))
+                return $"Enter a fitted speed from {MinLabSpeed} to {MaxLabSpeed} km/h.";
+            if (_calibrationMultiplier is not { } multiplier)
+                return "Add a paired reading to calculate a multiplier.";
+            if (_fittedSpeedKmh is not { } fitted)
+                return $"Multiplier ×{F2(multiplier)}. Enter a fitted speed to use it.";
+            if (!_calibrationEnabled)
+                return $"Using the unadjusted fitted speed of {F1(fitted)} km/h.";
+
+            var adjusted = fitted * multiplier;
+            var limit = InLabSpeedRange(adjusted) ? "" : $" Limited to the lab’s {MinLabSpeed}–{MaxLabSpeed} km/h range.";
+            return $"Multiplier ×{F2(multiplier)}. The simulation uses {F1(SimulationSpeedKmh)} km/h.{limit}";
+        }
+    }
+
 
     protected override void OnInitialized()
     {
@@ -421,9 +497,10 @@
 
     private void Recompute(bool recomputeSweep)
     {
-        _sol = ServeLabSolver.Solve(_state);
+        var simulation = _state with { SpeedKmh = SimulationSpeedKmh };
+        _sol = ServeLabSolver.Solve(simulation);
         if (recomputeSweep)
-            _sweep = ServeLabSolver.ComputeStandingBackSweep(_state, _sol.Window);
+            _sweep = ServeLabSolver.ComputeStandingBackSweep(simulation, _sol.Window);
     }
 
     private async Task SaveAsync()
@@ -447,7 +524,12 @@
 
     private Task OnDepthInput(ChangeEventArgs e) => UpdateStateAsync(_state with { DepthInsideServiceLineM = ParseDouble(e, _state.DepthInsideServiceLineM) }, recomputeSweep: false);
     private Task OnScatterInput(ChangeEventArgs e) => UpdateStateAsync(_state with { AimScatterDeg = ParseDouble(e, _state.AimScatterDeg) }, recomputeSweep: true);
-    private Task OnSpeedInput(ChangeEventArgs e) => UpdateStateAsync(_state with { SpeedKmh = ParseDouble(e, _state.SpeedKmh) }, recomputeSweep: true);
+    private Task OnSpeedInput(ChangeEventArgs e)
+    {
+        var speed = ParseDouble(e, SimulationSpeedKmh);
+        _fittedSpeedKmh = null;
+        return UpdateStateAsync(_state with { SpeedKmh = speed }, recomputeSweep: true);
+    }
     private Task OnSpinInput(ChangeEventArgs e) => UpdateStateAsync(_state with { SpinRpm = ParseDouble(e, _state.SpinRpm) }, recomputeSweep: true);
     private Task OnHeightInput(ChangeEventArgs e) => UpdateStateAsync(_state with { ContactHeightM = ParseDouble(e, _state.ContactHeightM) }, recomputeSweep: true);
     private Task OnBackInput(ChangeEventArgs e) => UpdateStateAsync(_state with { BehindBaselineM = ParseDouble(e, _state.BehindBaselineM) }, recomputeSweep: true);
@@ -456,7 +538,41 @@
     private Task OnDragChange(ChangeEventArgs e) => UpdateStateAsync(_state with { EnableDrag = e.Value is true }, recomputeSweep: true);
     private Task OnMagnusChange(ChangeEventArgs e) => UpdateStateAsync(_state with { EnableMagnus = e.Value is true }, recomputeSweep: true);
     private Task SelectSurfaceAsync(string key) => UpdateStateAsync(_state with { SurfaceKey = key }, recomputeSweep: false);
-    private Task ApplyPresetAsync(ServeLabPreset preset) => UpdateStateAsync(ServeLabSolver.ApplyPreset(_state, preset), recomputeSweep: true);
+    private Task ApplyPresetAsync(ServeLabPreset preset)
+    {
+        _fittedSpeedKmh = null;
+        return UpdateStateAsync(ServeLabSolver.ApplyPreset(_state, preset), recomputeSweep: true);
+    }
+
+    private static bool InLabSpeedRange(double? speed) => speed is >= MinLabSpeed and <= MaxLabSpeed;
+
+    private void RecomputeCalibration()
+    {
+        _calibrationError = null;
+        _calibrationMultiplier = ServeSpeedCalibration.GetMultiplier(_calibrationReadings);
+        Recompute(recomputeSweep: true);
+    }
+
+    private void AddCalibrationPair()
+    {
+        if (!InLabSpeedRange(_pairFittedKmh) || !InLabSpeedRange(_pairReferenceKmh))
+        {
+            _calibrationError = $"Enter both speeds from {MinLabSpeed} to {MaxLabSpeed} km/h.";
+            return;
+        }
+
+        _calibrationReadings.Add(new(_pairFittedKmh!.Value, _pairReferenceKmh!.Value));
+        _fittedSpeedKmh ??= _pairFittedKmh;
+        _pairFittedKmh = null;
+        _pairReferenceKmh = null;
+        RecomputeCalibration();
+    }
+
+    private void RemoveCalibrationPair(int index)
+    {
+        _calibrationReadings.RemoveAt(index);
+        RecomputeCalibration();
+    }
 
     private Task ApplySafestTargetAsync()
     {
@@ -475,6 +591,13 @@
         {
         }
 
+        _calibrationReadings.Clear();
+        _calibrationEnabled = true;
+        _fittedSpeedKmh = null;
+        _pairFittedKmh = null;
+        _pairReferenceKmh = null;
+        _calibrationMultiplier = null;
+        _calibrationError = null;
         Boot(ServeLabState.Default);
     }
 
@@ -488,14 +611,14 @@
         var ok = !_sol.HitsNet;
         var m = _sol.Main;
         var backSuffix = Math.Abs(_state.BehindBaselineM) > 1e-6 ? $", {F1(_state.BehindBaselineM)} m back" : "";
-        var name = customName ?? $"{F0(_state.SpeedKmh)} km/h, {F0(_state.SpinRpm)} rpm{backSuffix}";
+        var name = customName ?? $"{F0(SimulationSpeedKmh)} km/h, {F0(_state.SpinRpm)} rpm{backSuffix}";
 
         _pins.Add(new PinnedServe(
             Name: name,
             Color: color,
             Path: _sol.DisplayPath,
             ZMax: _sol.DisplayPath.Max(p => p.Z),
-            SpeedKmh: _state.SpeedKmh,
+            SpeedKmh: SimulationSpeedKmh,
             SpinRpm: _state.SpinRpm,
             DepthText: ok && m.XLand.HasValue ? $"{F2(PhysicsConstants.XServiceLine - m.XLand.Value)} m" : "net",
             InRateText: Pct(_sol.Odds.PIn),

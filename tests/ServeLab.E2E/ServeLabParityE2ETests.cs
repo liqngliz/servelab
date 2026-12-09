@@ -111,4 +111,59 @@ public sealed class ServeLabParityE2ETests(ServeLabWebFixture fixture, ITestOutp
             await blazorPage.CloseAsync();
         }
     }
+
+    [Fact]
+    public async Task ServeLab_SpeedCalibrationAppliesByDefaultAndCanBeTurnedOff()
+    {
+        var page = await fixture.Browser.NewPageAsync();
+        try
+        {
+            await page.GotoAsync($"{fixture.BaseUrl}/lab", new PageGotoOptions { WaitUntil = WaitUntilState.NetworkIdle });
+            await page.Locator(".lab-calibration summary").ClickAsync();
+
+            var useCalibration = page.GetByRole(AriaRole.Checkbox, new() { Name = "Use calibration" });
+            var speed = page.Locator("#oKmh");
+            var target = page.Locator("#speed-calibration-target");
+            var add = page.GetByRole(AriaRole.Button, new() { Name = "Add pair" });
+            await Assertions.Expect(useCalibration).ToBeCheckedAsync();
+
+            await AddReadingsAsync("200", "160");
+            await Assertions.Expect(speed).ToContainTextAsync("160 km/h");
+            await AddReadingsAsync("100", "100");
+            await AddReadingsAsync("150", "105");
+            await target.FillAsync("150");
+            await target.PressAsync("Tab");
+            await Assertions.Expect(speed).ToContainTextAsync("120 km/h");
+            var calibratedAngle = await page.Locator("#rTh").InnerTextAsync();
+
+            await useCalibration.UncheckAsync();
+            await Assertions.Expect(speed).ToContainTextAsync("150 km/h");
+            Assert.NotEqual(calibratedAngle, await page.Locator("#rTh").InnerTextAsync());
+            await useCalibration.CheckAsync();
+            await Assertions.Expect(speed).ToContainTextAsync("120 km/h");
+            await Assertions.Expect(page.Locator("#rTh")).ToHaveTextAsync(calibratedAngle);
+
+            await page.Locator("#kmh").FillAsync("130");
+            await Assertions.Expect(speed).ToContainTextAsync("130 km/h");
+            await Assertions.Expect(target).ToHaveValueAsync("");
+
+            await page.ReloadAsync(new PageReloadOptions { WaitUntil = WaitUntilState.NetworkIdle });
+            await page.Locator(".lab-calibration summary").ClickAsync();
+            await Assertions.Expect(useCalibration).ToBeCheckedAsync();
+            await Assertions.Expect(page.Locator(".lab-calibration-readings li")).ToHaveCountAsync(0);
+            await Assertions.Expect(speed).ToContainTextAsync("130 km/h");
+
+            async Task AddReadingsAsync(string fitted, string reference)
+            {
+                await page.Locator("#speed-calibration-fit").FillAsync(fitted);
+                await page.Locator("#speed-calibration-reference").FillAsync(reference);
+                await add.ClickAsync();
+            }
+        }
+        finally
+        {
+            await page.CloseAsync();
+        }
+    }
+
 }
