@@ -52,12 +52,16 @@ public sealed class SpeedTestE2ETests(ServeLabWebFixture fixture, ITestOutputHel
             var decodeRow = (await page.Locator("[data-testid='row-decode']").InnerTextAsync()).Trim();
             var webGpuRow = (await page.Locator("[data-testid='row-webgpu']").InnerTextAsync()).Trim();
             var wasmRow = (await page.Locator("[data-testid='row-wasm']").InnerTextAsync()).Trim();
+            var simRow = (await page.Locator("[data-testid='row-physics-sim']").InnerTextAsync()).Trim();
+            var winRow = (await page.Locator("[data-testid='row-physics-window']").InnerTextAsync()).Trim();
 
             output.WriteLine("=== /speedtest Desktop Chrome Results ===");
             output.WriteLine(capsText);
             output.WriteLine($"DECODE: {decodeRow}");
             output.WriteLine($"WEBGPU: {webGpuRow}");
             output.WriteLine($"WASM:   {wasmRow}");
+            output.WriteLine($"SIM:    {simRow}");
+            output.WriteLine($"WINDOW: {winRow}");
             if (consoleErrors.Count > 0) output.WriteLine("CONSOLE ERRORS: " + string.Join(" | ", consoleErrors));
             if (pageErrors.Count > 0) output.WriteLine("PAGE ERRORS: " + string.Join(" | ", pageErrors));
             if (httpFailures.Count > 0) output.WriteLine("HTTP FAILURES: " + string.Join(" | ", httpFailures));
@@ -69,9 +73,13 @@ public sealed class SpeedTestE2ETests(ServeLabWebFixture fixture, ITestOutputHel
 
             var decodeMs = double.Parse((await page.Locator("[data-testid='decode-ms-per-frame']").InnerTextAsync()).Trim(), CultureInfo.InvariantCulture);
             var wasmMs = double.Parse((await page.Locator("[data-testid='wasm-ms-per-frame']").InnerTextAsync()).Trim(), CultureInfo.InvariantCulture);
+            var simMs = double.Parse((await page.Locator("[data-testid='physics-sim-ms']").InnerTextAsync()).Trim(), CultureInfo.InvariantCulture);
+            var winMs = double.Parse((await page.Locator("[data-testid='physics-window-ms']").InnerTextAsync()).Trim(), CultureInfo.InvariantCulture);
 
             Assert.True(decodeMs > 0, $"Expected positive decode ms/frame, got {decodeMs}");
             Assert.True(wasmMs > 0, $"Expected positive WASM inference ms/frame, got {wasmMs}");
+            Assert.True(simMs > 0, $"Expected positive physics sim ms, got {simMs}");
+            Assert.True(winMs > 0, $"Expected positive physics window ms, got {winMs}");
 
             if (capsText.Contains("WebGPU: Available", StringComparison.Ordinal))
             {

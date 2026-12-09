@@ -1,5 +1,6 @@
 @page "/speedtest"
 @using Microsoft.JSInterop
+@using ServeLab.Core.Physics
 @implements IAsyncDisposable
 @inject IJSRuntime JS
 
@@ -45,6 +46,7 @@
             <button class="sl-btn sl-btn-ghost" disabled="@_busy" @onclick="RunDecodeAsync" data-testid="btn-decode">Decode only</button>
             <button class="sl-btn sl-btn-ghost" disabled="@_busy" @onclick='() => RunInferenceAsync("webgpu")' data-testid="btn-webgpu">WebGPU only</button>
             <button class="sl-btn sl-btn-ghost" disabled="@_busy" @onclick='() => RunInferenceAsync("wasm")' data-testid="btn-wasm">WebAssembly only</button>
+            <button class="sl-btn sl-btn-ghost" disabled="@_busy" @onclick="RunPhysicsAsync" data-testid="btn-physics">Physics only</button>
         </div>
 
         @if (!string.IsNullOrEmpty(_status))
@@ -127,6 +129,36 @@
                         <td>@_wasm.Passes passes × @_wasm.FramesPerPass frames (@((_wasm.TotalInferenceMs / _wasm.Passes).ToString("F2")) ms/pass) · init @_wasm.SessionCreateMs.ToString("F0") ms</td>
                     }
                 </tr>
+                <tr data-testid="row-physics-sim">
+                    <td>Physics: full serve simulation (C#)</td>
+                    @if (_physics is null)
+                    {
+                        <td colspan="5">Not run</td>
+                    }
+                    else
+                    {
+                        <td>OK</td>
+                        <td>@_physics.SimIterations runs</td>
+                        <td>@_physics.SimTotalMs.ToString("F1")</td>
+                        <td data-testid="physics-sim-ms">@_physics.SimMsPerRun.ToString("F3")</td>
+                        <td>ms / serve (RK4 dt=1 ms, bounce + receiver)</td>
+                    }
+                </tr>
+                <tr data-testid="row-physics-window">
+                    <td>Physics: window bisection (C#)</td>
+                    @if (_physics is null)
+                    {
+                        <td colspan="5">Not run</td>
+                    }
+                    else
+                    {
+                        <td>OK</td>
+                        <td>@_physics.WindowIterations runs</td>
+                        <td>@_physics.WindowTotalMs.ToString("F1")</td>
+                        <td data-testid="physics-window-ms">@_physics.WindowMsPerRun.ToString("F3")</td>
+                        <td>ms / window (22 bisection iters, dt=1 ms)</td>
+                    }
+                </tr>
             </tbody>
         </table>
     </div>
@@ -179,6 +211,7 @@
     private DecodeResult? _decode;
     private InferenceResult? _webGpu;
     private InferenceResult? _wasm;
+    private PhysicsBenchmarkResult? _physics;
     private bool _busy;
     private string _status = string.Empty;
 
@@ -218,7 +251,26 @@
         await RunDecodeAsync();
         await RunInferenceAsync("webgpu");
         await RunInferenceAsync("wasm");
+        await RunPhysicsAsync();
         _status = "All benchmarks finished.";
+    }
+
+    private async Task RunPhysicsAsync()
+    {
+        _busy = true;
+        _status = "Running C# physics benchmark...";
+        StateHasChanged();
+        await Task.Yield();
+        try
+        {
+            _physics = PhysicsBenchmark.Run();
+            _status = $"Physics: sim {_physics.SimMsPerRun:F3} ms/serve, window {_physics.WindowMsPerRun:F3} ms/bisection.";
+        }
+        finally
+        {
+            _busy = false;
+            StateHasChanged();
+        }
     }
 
     private async Task RunDecodeAsync()

@@ -23,40 +23,48 @@ public sealed class ServeLabWebFixture : IAsyncLifetime
     public async Task InitializeAsync()
     {
         RepoRoot = FindRepoRoot();
-        var webProject = Path.Combine(RepoRoot, "src", "ServeLab.Web", "ServeLab.Web.csproj");
-        var port = GetFreePort();
-        BaseUrl = $"http://127.0.0.1:{port}";
-
-        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        _server = new Process
+        var externalUrl = Environment.GetEnvironmentVariable("SERVELAB_E2E_BASE_URL");
+        if (!string.IsNullOrWhiteSpace(externalUrl))
         {
-            StartInfo = new ProcessStartInfo
+            BaseUrl = externalUrl.TrimEnd('/');
+        }
+        else
+        {
+            var webProject = Path.Combine(RepoRoot, "src", "ServeLab.Web", "ServeLab.Web.csproj");
+            var port = GetFreePort();
+            BaseUrl = $"http://127.0.0.1:{port}";
+
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            _server = new Process
             {
-                FileName = "dotnet",
-                Arguments = $"run --project \"{webProject}\" --no-build --no-launch-profile --urls {BaseUrl}",
-                WorkingDirectory = RepoRoot,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            }
-        };
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = "dotnet",
+                    Arguments = $"run --project \"{webProject}\" --no-build --no-launch-profile --urls {BaseUrl}",
+                    WorkingDirectory = RepoRoot,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                }
+            };
 
-        _server.OutputDataReceived += (_, e) =>
-        {
-            if (e.Data is not null && e.Data.Contains("Now listening on:", StringComparison.Ordinal))
-                ready.TrySetResult();
-        };
+            _server.OutputDataReceived += (_, e) =>
+            {
+                if (e.Data is not null && e.Data.Contains("Now listening on:", StringComparison.Ordinal))
+                    ready.TrySetResult();
+            };
 
-        if (!_server.Start())
-            throw new InvalidOperationException("Failed to start ServeLab.Web dev server.");
+            if (!_server.Start())
+                throw new InvalidOperationException("Failed to start ServeLab.Web dev server.");
 
-        _server.BeginOutputReadLine();
-        _server.BeginErrorReadLine();
+            _server.BeginOutputReadLine();
+            _server.BeginErrorReadLine();
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        await ready.Task.WaitAsync(cts.Token);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            await ready.Task.WaitAsync(cts.Token);
+        }
 
         _playwright = await Playwright.CreateAsync();
         Browser = await LaunchBrowserAsync(_playwright);
