@@ -1,0 +1,8 @@
+{
+  "name": "servelab-web-assets",
+  "private": true,
+  "dependencies": {
+    "mp4box": "2.6.0",
+    "onnxruntime-web": "1.31.1"
+  }
+}

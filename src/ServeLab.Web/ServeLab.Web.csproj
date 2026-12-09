@@ -22,4 +22,17 @@
     <ProjectReference Include="..\ServeLab.Core\ServeLab.Core.csproj" />
   </ItemGroup>
 
+  <Target Name="RestoreJsVendorAssets" BeforeTargets="CopyJsVendorAssets" Condition="!Exists('node_modules')">
+    <Exec Command="npm ci" WorkingDirectory="$(MSBuildProjectDirectory)" />
+  </Target>
+
+  <Target Name="CopyJsVendorAssets" BeforeTargets="AssignTargetPaths;ResolveStaticWebAssetsInputs">
+    <ItemGroup>
+      <Mp4BoxFiles Include="node_modules\mp4box\dist\*.mjs" />
+      <OrtFiles Include="node_modules\onnxruntime-web\dist\ort.webgpu.min.mjs;node_modules\onnxruntime-web\dist\ort-wasm-*.mjs;node_modules\onnxruntime-web\dist\ort-wasm-*.wasm" />
+    </ItemGroup>
+    <Copy SourceFiles="@(Mp4BoxFiles)" DestinationFolder="wwwroot\lib\mp4box" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(OrtFiles)" DestinationFolder="wwwroot\lib\ort" SkipUnchangedFiles="true" />
+  </Target>
+
 </Project>

@@ -67,6 +67,82 @@ html, body {
     max-width: 60ch;
 }
 
+.sl-mute {
+    color: var(--sl-mute);
+}
+
+.sl-card {
+    border: 1px solid var(--sl-line);
+    border-radius: 12px;
+    padding: 16px;
+    margin: 16px 0;
+}
+
+.sl-form {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.sl-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.sl-field small {
+    color: var(--sl-mute);
+}
+
+.sl-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.sl-btn {
+    background: var(--sl-accent);
+    color: #fff;
+    border: 0;
+    border-radius: 8px;
+    padding: 8px 14px;
+    font: 600 14px inherit;
+    cursor: pointer;
+}
+
+.sl-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+.sl-btn-ghost {
+    background: transparent;
+    color: var(--sl-ink);
+    border: 1px solid var(--sl-line);
+}
+
+.sl-status {
+    margin: 0;
+    font-weight: 500;
+}
+
+.sl-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+}
+
+.sl-table th,
+.sl-table td {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--sl-line);
+    text-align: left;
+}
+
+.sl-table tr:last-child td {
+    border-bottom: 0;
+}
+
 h1:focus {
     outline: none;
 }

@@ -1,0 +1,313 @@
+@page "/speedtest"
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+
+<PageTitle>Speed test - @ServeLabInfo.ProductName</PageTitle>
+
+<section class="sl-speedtest">
+    <h1>Browser speed test</h1>
+    <p class="sl-mute">Runs on your device in Web Workers. Nothing is uploaded.</p>
+
+    @if (_caps is not null)
+    {
+        <div class="sl-card" data-testid="capabilities">
+            <div><strong>Browser:</strong> @_caps.UserAgent</div>
+            <div>
+                <strong>WebCodecs:</strong> @(_caps.HasWebCodecs ? "Available" : "Unavailable") ·
+                <strong>WebGPU:</strong> @(_caps.HasWebGpu ? "Available" : "Unavailable (WASM fallback)") ·
+                <strong>CPU cores:</strong> @_caps.HardwareConcurrency
+            </div>
+        </div>
+    }
+
+    <div class="sl-card sl-form">
+        <div class="sl-field">
+            <label for="speedtest-video-file"><strong>1080p30 test clip (MP4/MOV)</strong></label>
+            <input id="speedtest-video-file" type="file" accept="video/mp4,video/quicktime,.mp4,.mov" @onchange="OnFilesChanged" />
+            @if (_videoFile is not null)
+            {
+                <small>@_videoFile.Name (@((_videoFile.SizeBytes / 1024.0).ToString("F0")) KB)</small>
+            }
+        </div>
+
+        <div class="sl-field">
+            <label for="speedtest-model-file"><strong>Ball detector ONNX model (wasb_tennis.onnx)</strong></label>
+            <input id="speedtest-model-file" type="file" accept=".onnx" @onchange="OnFilesChanged" />
+            @if (_modelFile is not null)
+            {
+                <small>@_modelFile.Name (@((_modelFile.SizeBytes / (1024.0 * 1024.0)).ToString("F2")) MB)</small>
+            }
+        </div>
+
+        <div class="sl-actions">
+            <button class="sl-btn" disabled="@_busy" @onclick="RunAllAsync" data-testid="btn-run-all">Run all</button>
+            <button class="sl-btn sl-btn-ghost" disabled="@_busy" @onclick="RunDecodeAsync" data-testid="btn-decode">Decode only</button>
+            <button class="sl-btn sl-btn-ghost" disabled="@_busy" @onclick='() => RunInferenceAsync("webgpu")' data-testid="btn-webgpu">WebGPU only</button>
+            <button class="sl-btn sl-btn-ghost" disabled="@_busy" @onclick='() => RunInferenceAsync("wasm")' data-testid="btn-wasm">WebAssembly only</button>
+        </div>
+
+        @if (!string.IsNullOrEmpty(_status))
+        {
+            <p class="sl-status" data-testid="status">@_status</p>
+        }
+    </div>
+
+    <div class="sl-card">
+        <h2>Results</h2>
+        <table class="sl-table" data-testid="results-table">
+            <thead>
+                <tr>
+                    <th>Stage</th>
+                    <th>Status</th>
+                    <th>Frames</th>
+                    <th>Total ms</th>
+                    <th>ms / frame</th>
+                    <th>Details</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr data-testid="row-decode">
+                    <td>Video decode (WebCodecs)</td>
+                    @if (_decode is null)
+                    {
+                        <td colspan="5">Not run</td>
+                    }
+                    else if (!_decode.Supported)
+                    {
+                        <td>Failed</td>
+                        <td colspan="4">@_decode.Error</td>
+                    }
+                    else
+                    {
+                        <td>OK</td>
+                        <td>@_decode.FrameCount</td>
+                        <td>@_decode.DecodeMs.ToString("F1")</td>
+                        <td data-testid="decode-ms-per-frame">@DecodeMsPerFrame.ToString("F2")</td>
+                        <td>@_decode.Codec · @_decode.Width×@_decode.Height · demux @_decode.DemuxMs.ToString("F1") ms · @DecodeFps.ToString("F0") fps</td>
+                    }
+                </tr>
+                <tr data-testid="row-webgpu">
+                    <td>Inference (WebGPU)</td>
+                    @if (_webGpu is null)
+                    {
+                        <td colspan="5">Not run</td>
+                    }
+                    else if (!_webGpu.Available)
+                    {
+                        <td>Unavailable</td>
+                        <td colspan="4">@_webGpu.Error</td>
+                    }
+                    else
+                    {
+                        <td>OK</td>
+                        <td>@_webGpu.TotalFrames</td>
+                        <td>@_webGpu.TotalInferenceMs.ToString("F1")</td>
+                        <td data-testid="webgpu-ms-per-frame">@WebGpuMsPerFrame.ToString("F2")</td>
+                        <td>@_webGpu.Passes passes × @_webGpu.FramesPerPass frames (@((_webGpu.TotalInferenceMs / _webGpu.Passes).ToString("F2")) ms/pass) · init @_webGpu.SessionCreateMs.ToString("F0") ms</td>
+                    }
+                </tr>
+                <tr data-testid="row-wasm">
+                    <td>Inference (WebAssembly)</td>
+                    @if (_wasm is null)
+                    {
+                        <td colspan="5">Not run</td>
+                    }
+                    else if (!_wasm.Available)
+                    {
+                        <td>Unavailable</td>
+                        <td colspan="4">@_wasm.Error</td>
+                    }
+                    else
+                    {
+                        <td>OK</td>
+                        <td>@_wasm.TotalFrames</td>
+                        <td>@_wasm.TotalInferenceMs.ToString("F1")</td>
+                        <td data-testid="wasm-ms-per-frame">@WasmMsPerFrame.ToString("F2")</td>
+                        <td>@_wasm.Passes passes × @_wasm.FramesPerPass frames (@((_wasm.TotalInferenceMs / _wasm.Passes).ToString("F2")) ms/pass) · init @_wasm.SessionCreateMs.ToString("F0") ms</td>
+                    }
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    @if (_decode?.Supported == true && (_webGpu?.Available == true || _wasm?.Available == true))
+    {
+        <div class="sl-card" data-testid="ten-minute-estimate">
+            <h2>10-minute 30 fps video estimate (after serve detection)</h2>
+            <p class="sl-mute">First pass decodes at 5 fps (3,000 frames); serve windows run decode + ball inference on 10% (1,800 frames) to 20% (3,600 frames) of the video.</p>
+            <table class="sl-table">
+                <thead>
+                    <tr>
+                        <th>Backend</th>
+                        <th>10% active (1,800 frames)</th>
+                        <th>20% active (3,600 frames)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @if (_webGpu?.Available == true)
+                    {
+                        var e10 = SpeedTestMetrics.EstimateTenMinuteAfterServeDetection(DecodeMsPerFrame, WebGpuMsPerFrame, 0.10);
+                        var e20 = SpeedTestMetrics.EstimateTenMinuteAfterServeDetection(DecodeMsPerFrame, WebGpuMsPerFrame, 0.20);
+                        <tr>
+                            <td>WebGPU</td>
+                            <td>@e10.TotalSeconds.ToString("F1") s (decode @e10.DecodeSeconds.ToString("F1") s + infer @e10.InferenceSeconds.ToString("F1") s)</td>
+                            <td>@e20.TotalSeconds.ToString("F1") s (decode @e20.DecodeSeconds.ToString("F1") s + infer @e20.InferenceSeconds.ToString("F1") s)</td>
+                        </tr>
+                    }
+                    @if (_wasm?.Available == true)
+                    {
+                        var e10 = SpeedTestMetrics.EstimateTenMinuteAfterServeDetection(DecodeMsPerFrame, WasmMsPerFrame, 0.10);
+                        var e20 = SpeedTestMetrics.EstimateTenMinuteAfterServeDetection(DecodeMsPerFrame, WasmMsPerFrame, 0.20);
+                        <tr>
+                            <td>WebAssembly</td>
+                            <td>@e10.TotalSeconds.ToString("F1") s (decode @e10.DecodeSeconds.ToString("F1") s + infer @e10.InferenceSeconds.ToString("F1") s)</td>
+                            <td>@e20.TotalSeconds.ToString("F1") s (decode @e20.DecodeSeconds.ToString("F1") s + infer @e20.InferenceSeconds.ToString("F1") s)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</section>
+
+@code {
+    private IJSObjectReference? _module;
+    private BrowserCapabilities? _caps;
+    private FileSummary? _videoFile;
+    private FileSummary? _modelFile;
+    private DecodeResult? _decode;
+    private InferenceResult? _webGpu;
+    private InferenceResult? _wasm;
+    private bool _busy;
+    private string _status = string.Empty;
+
+    private double DecodeMsPerFrame => _decode is { Supported: true }
+        ? SpeedTestMetrics.ComputeMsPerFrame(_decode.DecodeMs, _decode.FrameCount)
+        : 0;
+
+    private double DecodeFps => _decode is { Supported: true }
+        ? SpeedTestMetrics.ComputeFps(_decode.DecodeMs, _decode.FrameCount)
+        : 0;
+
+    private double WebGpuMsPerFrame => _webGpu is { Available: true }
+        ? SpeedTestMetrics.ComputeMsPerFrame(_webGpu.TotalInferenceMs, _webGpu.TotalFrames)
+        : 0;
+
+    private double WasmMsPerFrame => _wasm is { Available: true }
+        ? SpeedTestMetrics.ComputeMsPerFrame(_wasm.TotalInferenceMs, _wasm.TotalFrames)
+        : 0;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/speedtestInterop.js");
+        _caps = await _module.InvokeAsync<BrowserCapabilities>("getBrowserCapabilities");
+        StateHasChanged();
+    }
+
+    private async Task OnFilesChanged()
+    {
+        if (_module is null) return;
+        _videoFile = await _module.InvokeAsync<FileSummary?>("getSelectedFileSummary", "speedtest-video-file");
+        _modelFile = await _module.InvokeAsync<FileSummary?>("getSelectedFileSummary", "speedtest-model-file");
+    }
+
+    private async Task RunAllAsync()
+    {
+        await RunDecodeAsync();
+        await RunInferenceAsync("webgpu");
+        await RunInferenceAsync("wasm");
+        _status = "All benchmarks finished.";
+    }
+
+    private async Task RunDecodeAsync()
+    {
+        if (_module is null) return;
+        _busy = true;
+        _status = "Decoding video in Web Worker...";
+        StateHasChanged();
+        try
+        {
+            await OnFilesChanged();
+            _decode = await _module.InvokeAsync<DecodeResult>("runDecodeBenchmark", "speedtest-video-file");
+            _status = _decode.Supported
+                ? $"Decoded {_decode.FrameCount} frames in {_decode.DecodeMs:F1} ms ({DecodeMsPerFrame:F2} ms/frame)."
+                : $"Decode error: {_decode.Error}";
+        }
+        catch (Exception ex)
+        {
+            _decode = new DecodeResult(false, "", 0, 0, 0, 0, 0, 0, 0, 0, ex.Message);
+            _status = $"Decode error: {ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task RunInferenceAsync(string backend)
+    {
+        if (_module is null) return;
+        _busy = true;
+        _status = $"Running {backend} inference in Web Worker...";
+        StateHasChanged();
+        try
+        {
+            await OnFilesChanged();
+            var result = await _module.InvokeAsync<InferenceResult>("runInferenceBenchmark", "speedtest-model-file", backend, 10, 2);
+            if (backend == "webgpu") _webGpu = result;
+            else _wasm = result;
+
+            _status = result.Available
+                ? $"{backend}: {result.TotalFrames} frames in {result.TotalInferenceMs:F1} ms ({SpeedTestMetrics.ComputeMsPerFrame(result.TotalInferenceMs, result.TotalFrames):F2} ms/frame)."
+                : $"{backend} unavailable: {result.Error}";
+        }
+        catch (Exception ex)
+        {
+            var err = new InferenceResult(backend, false, ex.Message, 0, 0, 0, 0, 0, 0, []);
+            if (backend == "webgpu") _webGpu = err;
+            else _wasm = err;
+            _status = $"{backend} error: {ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+            StateHasChanged();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_module is not null)
+            await _module.DisposeAsync();
+    }
+
+    private sealed record BrowserCapabilities(string UserAgent, int HardwareConcurrency, bool HasWebCodecs, bool HasWebGpu);
+    private sealed record FileSummary(string Name, long SizeBytes);
+    private sealed record DecodeResult(
+        bool Supported,
+        string Codec,
+        int Width,
+        int Height,
+        double DurationSeconds,
+        int FrameCount,
+        double ReadMs,
+        double DemuxMs,
+        double DecodeMs,
+        double TotalMs,
+        string? Error);
+
+    private sealed record InferenceResult(
+        string Backend,
+        bool Available,
+        string? Error,
+        double SessionCreateMs,
+        double WarmupMs,
+        int Passes,
+        int FramesPerPass,
+        int TotalFrames,
+        double TotalInferenceMs,
+        int[] OutputShape);
+}

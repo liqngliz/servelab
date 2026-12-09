@@ -29,5 +29,13 @@ clips_blurred/
 # Local build and OS files
 bin/
 obj/
+node_modules/
+src/ServeLab.Web/wwwroot/lib/
 __pycache__/
 .DS_Store
+
+# Model weights (stay outside Git)
+*.onnx
+*.pth
+*.pt
+*.tar

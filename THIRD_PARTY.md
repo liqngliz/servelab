@@ -16,8 +16,13 @@ Every external package or pretrained model adopted in this repository is listed 
 
 ## JavaScript packages
 
-None adopted yet.
+| Package | Version | Licence | Used in |
+|---|---|---|---|
+| `mp4box` (`mp4box.js`) | 2.6.0 | BSD-3-Clause | `ServeLab.Web` (MP4/MOV demuxing for WebCodecs) |
+| `onnxruntime-web` | 1.31.1 | MIT | `ServeLab.Web` (WebGPU + WebAssembly ONNX inference) |
 
 ## Pretrained models
 
-None adopted yet.
+| Model | Source | Licence | Notes |
+|---|---|---|---|
+| `WASB-SBDT` Tennis (`wasb_tennis_best.pth.tar` exported locally to `wasb_tennis.onnx`) | `github.com/nttcom/WASB-SBDT` (`MODEL_ZOO.md`) | MIT (Copyright (c) 2023 NTT Communications Corporation) | Weights kept outside Git. Trained on the NYCU/NCTU TrackNet tennis dataset; review dataset provenance before commercial distribution. |
