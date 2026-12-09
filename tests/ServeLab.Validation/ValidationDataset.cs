@@ -13,6 +13,7 @@ public sealed record ValidationPaths(
     string FullVideosDir,
     string ConvertedRoot,
     string BlindStagingRoot,
+    string DetectorCacheRoot,
     string WasbOnnxModelPath,
     string MoveNetOnnxModelPath)
 {
@@ -41,6 +42,7 @@ public sealed record ValidationPaths(
             FullVideosDir: Path.Combine(benchmarkRoot, "full_videos"),
             ConvertedRoot: Path.Combine(dataRoot, "converted"),
             BlindStagingRoot: Path.Combine(dataRoot, "blind-staging"),
+            DetectorCacheRoot: Path.Combine(dataRoot, "cache"),
             WasbOnnxModelPath: Path.Combine(dataRoot, "models", "wasb_tennis.onnx"),
             MoveNetOnnxModelPath: Path.Combine(dataRoot, "models", "movenet_multipose_lightning.onnx"));
     }

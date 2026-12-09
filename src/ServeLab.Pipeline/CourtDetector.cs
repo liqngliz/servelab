@@ -9,7 +9,7 @@ namespace ServeLab.Pipeline;
 /// </summary>
 public sealed class CourtDetector(
     IReadOnlyList<NormalizedRect>? overlayMasks = null,
-    int fullRedetectIntervalFrames = 15) : ICourtDetector
+    int fullRedetectIntervalFrames = 15) : ICourtDetector, ICourtSequenceDetector
 {
     private readonly IReadOnlyList<NormalizedRect> _overlayMasks = overlayMasks ?? WasbBallCodec.DefaultOverlayMasks;
     private CameraModel? _lastCamera;

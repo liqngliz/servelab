@@ -7,7 +7,8 @@ using Xunit.Abstractions;
 
 namespace ServeLab.Validation;
 
-public sealed class CourtCalibrationValidationTests(ITestOutputHelper output)
+[Collection(FullDatasetCollection.Name)]
+public sealed class CourtCalibrationValidationTests(ITestOutputHelper output, FullDatasetFixture fixture)
 {
     [Fact]
     public async Task CourtDetector_AllThreeRecordingGroups_Calibrates3DCameraAndTracksSequence()
@@ -157,22 +158,20 @@ public sealed class CourtCalibrationValidationTests(ITestOutputHelper output)
     [Trait("Category", "FullDataset")]
     public async Task CourtDetector_All89ServeClips_CalibratesAcrossEntireDataset()
     {
-        var paths = ValidationPaths.Discover();
-        var index = ValidationDataset.LoadServeIndex(paths.ServeIndexCsvPath);
-        var shots = ValidationDataset.LoadShotTimes(paths.ShotTimesCsvPath);
-        var manifest = ValidationDataset.StageBlindMedia(paths, index, shots);
+        var (paths, index, _, manifest) = fixture.Inputs;
 
         var t0 = Stopwatch.GetTimestamp();
         var results = new ConcurrentDictionary<string, (CourtCalibration Cal, int Width)>(StringComparer.Ordinal);
 
         await Parallel.ForEachAsync(
             manifest.Clips,
-            new ParallelOptions { MaxDegreeOfParallelism = 6 },
+            new ParallelOptions { MaxDegreeOfParallelism = FullDatasetFixture.MaxWorkers },
             async (clip, ct) =>
             {
                 var frame = await ReadFirstFrameAsync(clip.NeutralId, clip.NeutralPath, ct);
-                var detector = new CourtDetector();
-                var cal = await detector.CalibrateAsync(frame, ct);
+                var sourceHash = await DetectorOutputCache.HashFileAsync(clip.NeutralPath, ct);
+                var cache = new DetectorOutputCache(paths.DetectorCacheRoot, sourceHash);
+                var cal = await new CachedValidationCourtDetector(cache).CalibrateSingleFrameAsync(frame, ct);
                 results[clip.NeutralId] = (cal, frame.Width);
             });
 

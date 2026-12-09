@@ -1,3 +1,4 @@
+using ServeLab.Core.Calibration;
 using ServeLab.Core.Detection;
 
 namespace ServeLab.Pipeline;
@@ -59,6 +60,13 @@ public interface ICourtDetector
 {
     Task<CourtCalibration> CalibrateAsync(
         VideoFrame frame,
+        CancellationToken cancellationToken = default);
+}
+
+public interface ICourtSequenceDetector
+{
+    Task<CourtSequenceCalibration> CalibrateSequenceAsync(
+        IReadOnlyList<VideoFrame> frames,
         CancellationToken cancellationToken = default);
 }
 

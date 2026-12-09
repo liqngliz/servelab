@@ -26,7 +26,7 @@ public sealed record TrackedServeWindow(
 /// Supports both pre-detected serve windows (from full videos) and blind single-serve clips.
 /// </summary>
 public sealed class ServeWindowTracker(
-    CourtDetector courtDetector,
+    ICourtSequenceDetector courtDetector,
     IBallDetector ballDetector,
     IPoseDetector poseDetector)
 {
