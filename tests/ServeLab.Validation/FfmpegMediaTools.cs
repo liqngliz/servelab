@@ -265,6 +265,45 @@ public sealed class FfprobeVideoSource(string mediaId, string filePath) : IVideo
 }
 
 /// <summary>
+/// Test-only FFmpeg IAudioSource that decodes audio to mono 32-bit float PCM (never shipped in the web app).
+/// </summary>
+public sealed class FfmpegAudioSource(string filePath, int targetSampleRateHz = 48000) : IAudioSource
+{
+    public async Task<AudioTrack?> ReadAudioAsync(CancellationToken cancellationToken = default)
+    {
+        using var process = ProcessRunner.Start(
+            "ffmpeg",
+            [
+                "-v", "error",
+                "-i", filePath,
+                "-vn",
+                "-ac", "1",
+                "-ar", targetSampleRateHz.ToString(CultureInfo.InvariantCulture),
+                "-f", "f32le",
+                "pipe:1"
+            ],
+            redirectStdout: true);
+
+        using var ms = new MemoryStream();
+        var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
+        await process.StandardOutput.BaseStream.CopyToAsync(ms, cancellationToken);
+        await process.WaitForExitAsync(cancellationToken);
+        _ = await stderrTask;
+
+        if (process.ExitCode != 0 || ms.Length < 4)
+            return null;
+
+        var rawBytes = ms.GetBuffer().AsSpan(0, (int)ms.Length);
+        var sampleCount = rawBytes.Length / sizeof(float);
+        var samples = new float[sampleCount];
+        System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(rawBytes[..(sampleCount * sizeof(float))]).CopyTo(samples);
+        return new AudioTrack(targetSampleRateHz, 1, samples);
+    }
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}
+
+/// <summary>
 /// Converts validation media into the 7 production-format presets (HANDOFF.md section 5),
 /// cached outside Git by source SHA-256 hash and preset name.
 /// </summary>

@@ -45,6 +45,18 @@ public sealed class OnnxWasbBallDetector : IBallDetector, IDisposable
             InterOpNumThreads = 1
         };
 
+        if (OperatingSystem.IsMacOS())
+        {
+            try
+            {
+                opts.AppendExecutionProvider_CoreML(CoreMLFlags.COREML_FLAG_USE_NONE);
+            }
+            catch
+            {
+                // Fall back cleanly to CPU execution provider if CoreML is unavailable.
+            }
+        }
+
         _session = new InferenceSession(onnxModelPath, opts);
         _inputName = _session.InputMetadata.Keys.First();
         _outputName = _session.OutputMetadata.Keys.First();
@@ -68,12 +80,14 @@ public sealed class OnnxWasbBallDetector : IBallDetector, IDisposable
 
             VideoFrame f0, f1, f2;
             int emitFromSlot;
+            int emitToSlotExclusive;
             if (i + 2 < frames.Count)
             {
                 f0 = frames[i];
                 f1 = frames[i + 1];
                 f2 = frames[i + 2];
                 emitFromSlot = 0;
+                emitToSlotExclusive = WasbBallCodec.FramesPerPass;
             }
             else if (frames.Count >= 3)
             {
@@ -82,6 +96,7 @@ public sealed class OnnxWasbBallDetector : IBallDetector, IDisposable
                 f1 = frames[start + 1];
                 f2 = frames[start + 2];
                 emitFromSlot = i - start;
+                emitToSlotExclusive = WasbBallCodec.FramesPerPass;
             }
             else
             {
@@ -89,9 +104,10 @@ public sealed class OnnxWasbBallDetector : IBallDetector, IDisposable
                 f1 = frames[Math.Min(1, frames.Count - 1)];
                 f2 = frames[^1];
                 emitFromSlot = 0;
+                emitToSlotExclusive = frames.Count;
             }
 
-            RunTriple(f0, f1, f2, emitFromSlot, frames.Count, inputBuffer, detections);
+            RunTriple(f0, f1, f2, emitFromSlot, emitToSlotExclusive, inputBuffer, detections);
         }
 
         return Task.FromResult<IReadOnlyList<BallDetection>>(detections);
@@ -125,7 +141,7 @@ public sealed class OnnxWasbBallDetector : IBallDetector, IDisposable
 
             if (window.Count == 3)
             {
-                RunTriple(window[0], window[1], window[2], emitFromSlot: 0, maxFrameCount: int.MaxValue, inputBuffer, detections);
+                RunTriple(window[0], window[1], window[2], emitFromSlot: 0, emitToSlotExclusive: WasbBallCodec.FramesPerPass, inputBuffer, detections);
                 lastTriplet[0] = window[0];
                 lastTriplet[1] = window[1];
                 lastTriplet[2] = window[2];
@@ -142,14 +158,14 @@ public sealed class OnnxWasbBallDetector : IBallDetector, IDisposable
                 var f1 = window.Count == 1 ? lastTriplet[2] : window[0];
                 var f2 = window[^1];
                 var emitFrom = 3 - window.Count;
-                RunTriple(f0, f1, f2, emitFromSlot: emitFrom, maxFrameCount: int.MaxValue, inputBuffer, detections);
+                RunTriple(f0, f1, f2, emitFromSlot: emitFrom, emitToSlotExclusive: WasbBallCodec.FramesPerPass, inputBuffer, detections);
             }
             else
             {
                 var f0 = window[0];
                 var f1 = window[Math.Min(1, window.Count - 1)];
                 var f2 = window[^1];
-                RunTriple(f0, f1, f2, emitFromSlot: 0, maxFrameCount: window.Count, inputBuffer, detections);
+                RunTriple(f0, f1, f2, emitFromSlot: 0, emitToSlotExclusive: window.Count, inputBuffer, detections);
             }
         }
 
@@ -162,7 +178,7 @@ public sealed class OnnxWasbBallDetector : IBallDetector, IDisposable
         VideoFrame f1,
         VideoFrame f2,
         int emitFromSlot,
-        int maxFrameCount,
+        int emitToSlotExclusive,
         float[] inputBuffer,
         List<BallDetection> output)
     {
@@ -183,11 +199,9 @@ public sealed class OnnxWasbBallDetector : IBallDetector, IDisposable
         var span = dense.Buffer.Span;
         ReadOnlySpan<VideoFrame> slotFrames = [f0, f1, f2];
 
-        for (var slot = emitFromSlot; slot < WasbBallCodec.FramesPerPass; slot++)
+        for (var slot = emitFromSlot; slot < emitToSlotExclusive; slot++)
         {
             var frame = slotFrames[slot];
-            if (frame.Index >= maxFrameCount)
-                break;
 
             var hm = span.Slice(slot * WasbBallCodec.PlaneSize, WasbBallCodec.PlaneSize);
             var cand = WasbBallCodec.ExtractBestCandidate(hm, frame.Width, frame.Height, _scoreThreshold, _overlayMasks);

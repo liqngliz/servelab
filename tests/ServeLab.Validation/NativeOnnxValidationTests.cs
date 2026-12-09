@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using ServeLab.Core.Audio;
 using ServeLab.Core.Detection;
 using ServeLab.Pipeline;
 using Xunit.Abstractions;
@@ -190,5 +191,79 @@ public sealed class NativeOnnxValidationTests(ITestOutputHelper output)
         Assert.Equal(89, clipReport.ProcessedCount);
         Assert.All(clipReport.ByRecordingGroup.Values, g =>
             Assert.True(g.MeanTrackingCoverage > 0.10, $"Group {g.RecordingGroup} tracking coverage unexpectedly low: {g.MeanTrackingCoverage:P1}"));
+    }
+
+    [Fact]
+    public async Task OnnxMoveNetAndAudioRunner_MultiGroupSampleClips_DetectsPoseAndAudioOnsets()
+    {
+        var paths = ValidationPaths.Discover();
+        Assert.True(File.Exists(paths.MoveNetOnnxModelPath), $"Missing {paths.MoveNetOnnxModelPath}");
+
+        var index = ValidationDataset.LoadServeIndex(paths.ServeIndexCsvPath);
+        var shots = ValidationDataset.LoadShotTimes(paths.ShotTimesCsvPath);
+        var manifest = ValidationDataset.StageBlindMedia(paths, index, shots);
+
+        var sampleRows = new List<ServeIndexRow>
+        {
+            index.First(r => r.RecordingGroup == "d1-match" && r.ServerEnd == CourtEnd.Near),
+            index.First(r => r.RecordingGroup == "practice"),
+            index.First(r => r.RecordingGroup == "rec-match" && r.ServerEnd == CourtEnd.Near),
+            index.First(r => r.RecordingGroup == "rec-match" && r.ServerEnd == CourtEnd.Far),
+        };
+
+        using var poseDetector = new OnnxMoveNetPoseDetector(paths.MoveNetOnnxModelPath, maxSide: 384);
+
+        foreach (var row in sampleRows)
+        {
+            var clip = manifest.Clips.First(c => c.NeutralId == row.NeutralId);
+            await using var video = new FfprobeVideoSource(clip.NeutralId, clip.NeutralPath);
+            await using var audio = new FfmpegAudioSource(clip.NeutralPath);
+
+            var frames = new List<VideoFrame>();
+            await foreach (var f in video.ReadFramesAsync(targetFps: 5))
+                frames.Add(f);
+
+            var t0 = Stopwatch.GetTimestamp();
+            var poses = await poseDetector.DetectPoseAsync(frames);
+            var poseMs = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+
+            var track = await audio.ReadAudioAsync();
+            var onsets = track is not null
+                ? AudioOnsetDetector.DetectOnsets(track.Samples, track.SampleRateHz, track.Channels)
+                : [];
+
+            var framesWithPeople = poses.Count(p => p.People is { Count: > 0 });
+            var maxPeople = poses.Max(p => p.People?.Count ?? 0);
+            var maxArmRaise = poses
+                .SelectMany(p => p.People ?? [])
+                .Select(pp => pp.ArmRaiseRatio())
+                .Where(v => !double.IsNaN(v))
+                .DefaultIfEmpty(double.NaN)
+                .Max();
+            var minBoxY = poses
+                .SelectMany(p => p.People ?? [])
+                .Select(pp => pp.CenterY / frames[0].Height)
+                .DefaultIfEmpty(double.NaN)
+                .Min();
+            var maxBoxY = poses
+                .SelectMany(p => p.People ?? [])
+                .Select(pp => pp.CenterY / frames[0].Height)
+                .DefaultIfEmpty(double.NaN)
+                .Max();
+
+            var nearestOnset = onsets
+                .OrderBy(o => Math.Abs(o.TimestampSeconds - row.ClipRelativeContactSeconds))
+                .FirstOrDefault();
+            var onsetSummary = string.Join(", ", onsets.Select(o => $"{o.TimestampSeconds:F2}s(snr={o.LocalSnr:F1})"));
+
+            output.WriteLine(
+                $"Group={row.RecordingGroup,-9} End={row.ServerEnd,-4} Clip={clip.NeutralId} | " +
+                $"PoseFrames={framesWithPeople}/{frames.Count} maxPeople={maxPeople} y=[{minBoxY:F2}..{maxBoxY:F2}] maxArmRaise={maxArmRaise:F2} ({poseMs / frames.Count:F1} ms/f) | " +
+                $"truth={row.ClipRelativeContactSeconds:F2}s nearestErr={(onsets.Count > 0 ? nearestOnset.TimestampSeconds - row.ClipRelativeContactSeconds : double.NaN):+0.000;-0.000;0.000}s onsets=[{onsetSummary}]");
+
+            Assert.True(framesWithPeople > 0, $"No pose detected in {row.RecordingGroup} ({clip.NeutralId})");
+            Assert.NotNull(track);
+            Assert.True(track!.Samples.Length > 0);
+        }
     }
 }

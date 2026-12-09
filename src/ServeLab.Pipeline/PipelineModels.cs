@@ -1,3 +1,5 @@
+using ServeLab.Core.Detection;
+
 namespace ServeLab.Pipeline;
 
 public enum CourtEnd
@@ -71,7 +73,8 @@ public sealed record CourtCalibration(
 public sealed record PoseDetection(
     int FrameIndex,
     double TimestampSeconds,
-    double Confidence);
+    double Confidence,
+    IReadOnlyList<PersonPose>? People = null);
 
 public sealed record ServeMeasurement(
     DetectedServe Serve,
