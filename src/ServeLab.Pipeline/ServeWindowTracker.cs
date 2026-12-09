@@ -37,6 +37,8 @@ public sealed class ServeWindowTracker(
         AudioTrack? audio,
         DetectedServe? knownServe = null,
         SessionAvOffsetResult? sessionAvOffset = null,
+        IReadOnlyList<AudioOnset>? precomputedContactOnsets = null,
+        IReadOnlyList<AudioOnset>? precomputedBounceOnsets = null,
         CancellationToken cancellationToken = default)
     {
         var meta = await video.ProbeAsync(cancellationToken);
@@ -44,16 +46,44 @@ public sealed class ServeWindowTracker(
         var startSec = knownServe?.StartSeconds;
         var endSec = knownServe?.EndSeconds;
 
-        // 1. Decode audio transients once for the serve window (or full short clip).
+        // 1. Decode/slice audio transients once for the serve window (reusing precomputed onsets on full videos).
         IReadOnlyList<AudioOnset> contactOnsets = [];
         IReadOnlyList<AudioOnset> bounceOnsets = [];
         IReadOnlyList<AudioOnset> coarseOnsets = [];
-        if (audio is { Samples.Length: > 0 })
+        if (precomputedContactOnsets is not null && precomputedBounceOnsets is not null)
         {
-            contactOnsets = ServeTimingEstimator.DetectContactOnsets(audio.Samples, audio.SampleRateHz, audio.Channels);
-            bounceOnsets = ServeTimingEstimator.DetectBounceOnsets(audio.Samples, audio.SampleRateHz, audio.Channels);
-            if (knownServe is null)
-                coarseOnsets = AudioOnsetDetector.DetectOnsets(audio.Samples, audio.SampleRateHz, audio.Channels);
+            var aLo = (startSec ?? 0.0) - 0.30;
+            var aHi = (endSec ?? meta.DurationSeconds) + 0.30;
+            contactOnsets = precomputedContactOnsets.Where(o => o.TimestampSeconds >= aLo && o.TimestampSeconds <= aHi).ToList();
+            bounceOnsets = precomputedBounceOnsets.Where(o => o.TimestampSeconds >= aLo && o.TimestampSeconds <= aHi).ToList();
+        }
+        else if (audio is { Samples.Length: > 0 })
+        {
+            if (startSec.HasValue && endSec.HasValue)
+            {
+                var padLo = Math.Max(0.0, startSec.Value - 0.50);
+                var padHi = Math.Min((double)audio.Samples.Length / (audio.SampleRateHz * Math.Max(1, audio.Channels)), endSec.Value + 0.50);
+                var startFrame = (int)(padLo * audio.SampleRateHz);
+                var endFrame = (int)(padHi * audio.SampleRateHz);
+                var ch = Math.Max(1, audio.Channels);
+                var sliceStart = Math.Clamp(startFrame * ch, 0, audio.Samples.Length);
+                var sliceLen = Math.Clamp((endFrame - startFrame) * ch, 0, audio.Samples.Length - sliceStart);
+                if (sliceLen > audio.SampleRateHz / 10)
+                {
+                    var slice = audio.Samples.AsSpan(sliceStart, sliceLen);
+                    contactOnsets = ServeTimingEstimator.DetectContactOnsets(slice, audio.SampleRateHz, ch)
+                        .Select(o => o with { TimestampSeconds = o.TimestampSeconds + padLo }).ToList();
+                    bounceOnsets = ServeTimingEstimator.DetectBounceOnsets(slice, audio.SampleRateHz, ch)
+                        .Select(o => o with { TimestampSeconds = o.TimestampSeconds + padLo }).ToList();
+                }
+            }
+            else
+            {
+                contactOnsets = ServeTimingEstimator.DetectContactOnsets(audio.Samples, audio.SampleRateHz, audio.Channels);
+                bounceOnsets = ServeTimingEstimator.DetectBounceOnsets(audio.Samples, audio.SampleRateHz, audio.Channels);
+                if (knownServe is null)
+                    coarseOnsets = AudioOnsetDetector.DetectOnsets(audio.Samples, audio.SampleRateHz, audio.Channels);
+            }
         }
 
         // 2. Decide whether frames fit safely in RAM (720p/1080p) or need streaming chunked decode (4K).
@@ -70,8 +100,13 @@ public sealed class ServeWindowTracker(
 
         var width = meta.Width;
         var height = meta.Height;
-        var poseStep = Math.Max(1, (int)Math.Round(Math.Max(24.0, meta.NominalFps) / 8.0));  // ~8 fps pose sampling
-        var courtStep = Math.Max(1, (int)Math.Round(Math.Max(24.0, meta.NominalFps) / 10.0)); // ~10 fps court sampling
+        // Trim pose and court sampling to avoid redundant inference on steady cameras:
+        // ~5 fps pose for blind clips (~7 fps around contact only when knownServe is set), ~4 fps court (densified if handheld).
+        var nomFps = Math.Max(24.0, meta.NominalFps);
+        var poseStep = Math.Max(1, (int)Math.Round(nomFps / (knownServe is not null ? 7.0 : 5.0)));
+        var courtStep = Math.Max(1, (int)Math.Round(nomFps / 4.0));
+        var poseWindowLo = knownServe is not null ? knownServe.ContactSeconds - 0.72 : double.NegativeInfinity;
+        var poseWindowHi = knownServe is not null ? knownServe.ContactSeconds + 0.18 : double.PositiveInfinity;
 
         if (keepFramesInMemory)
         {
@@ -87,7 +122,8 @@ public sealed class ServeWindowTracker(
             {
                 for (var i = 0; i < cachedFrames.Count; i++)
                 {
-                    if (i % poseStep == 0 || i == cachedFrames.Count - 1)
+                    var ts = cachedFrames[i].TimestampSeconds;
+                    if (ts >= poseWindowLo && ts <= poseWindowHi && (i % poseStep == 0 || i == cachedFrames.Count - 1))
                         poseSampleFrames.Add(cachedFrames[i]);
                     if (i % courtStep == 0 || i == cachedFrames.Count - 1)
                         courtSampleFrames.Add(cachedFrames[i]);
@@ -109,9 +145,9 @@ public sealed class ServeWindowTracker(
                 height = f.Height;
                 frameMetaList.Add((f.Index, f.TimestampSeconds));
 
-                if (idx % poseStep == 0)
+                if (f.TimestampSeconds >= poseWindowLo && f.TimestampSeconds <= poseWindowHi && idx % poseStep == 0)
                     poseSampleFrames.Add(f);
-                if (idx % courtStep == 0 && courtSampleFrames.Count < 16)
+                if (idx % courtStep == 0 && courtSampleFrames.Count < 10)
                     courtSampleFrames.Add(f);
 
                 chunk.Add(f);
@@ -132,8 +168,20 @@ public sealed class ServeWindowTracker(
             }
         }
 
-        // 3. Calibrate court across sampled frames (anchor + fast line tracking) and map nearest valid camera per frame.
+        // 3. Calibrate court across sampled frames (anchor + fast line tracking); densify only if camera moves/jitters (handheld).
         var courtCal = await courtDetector.CalibrateSequenceAsync(courtSampleFrames, cancellationToken);
+        if (keepFramesInMemory && cachedFrames is { Count: > 12 } && courtCal.StaticPointJitterPx > 1.5)
+        {
+            var denseStep = Math.Max(1, (int)Math.Round(nomFps / 10.0));
+            var denseFrames = new List<VideoFrame>();
+            for (var i = 0; i < cachedFrames.Count; i++)
+            {
+                if (i % denseStep == 0 || i == cachedFrames.Count - 1)
+                    denseFrames.Add(cachedFrames[i]);
+            }
+            courtSampleFrames = denseFrames;
+            courtCal = await courtDetector.CalibrateSequenceAsync(courtSampleFrames, cancellationToken);
+        }
         var frameCameras = BuildPerFrameCameras(frameMetaList, courtSampleFrames, courtCal);
         var repCamera = PickRepresentativeCamera(courtCal);
 

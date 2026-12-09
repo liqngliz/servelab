@@ -1,5 +1,7 @@
+using ServeLab.Core.Analysis;
 using ServeLab.Core.Calibration;
 using ServeLab.Core.Detection;
+using ServeLab.Core.Physics;
 
 namespace ServeLab.Pipeline;
 
@@ -95,9 +97,21 @@ public sealed record ServeMeasurement(
     double TrackingCoverage,
     double? CalibrationResidualPx,
     double? SpeedErrorBarKmh = null,
-    double? LaunchAngleErrorBarDeg = null);
+    double? LaunchAngleErrorBarDeg = null,
+    double? SpinErrorBarRpm = null,
+    double? TopspinRpm = null,
+    double? SidespinRpm = null,
+    double? ContactHeightErrorBarM = null,
+    bool IsNetFault = false,
+    string? CallDetail = null,
+    double? ReprojectionRmsPx = null,
+    bool AudioContactAccepted = false,
+    bool AudioBounceAccepted = false,
+    IReadOnlyList<Vec3>? FittedPathWorld = null);
 
 public sealed record VideoAnalysisResult(
     VideoMetadata Metadata,
     IReadOnlyList<DetectedServe> DetectedServes,
-    IReadOnlyList<ServeMeasurement> Measurements);
+    IReadOnlyList<ServeMeasurement> Measurements,
+    SessionStats? Session = null,
+    UploadQualityScore? Quality = null);
