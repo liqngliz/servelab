@@ -1,0 +1,39 @@
+using ServeLab.Core.Physics;
+
+namespace ServeLab.Core.Tests;
+
+public sealed class ServeLabSolverTests
+{
+    [Fact]
+    public void AllSixPresets_ProduceFeasibleWindowsAndValidTrajectories()
+    {
+        Assert.Equal(6, ServeLabSolver.Presets.Count);
+
+        foreach (var preset in ServeLabSolver.Presets)
+        {
+            var state = ServeLabSolver.ApplyPreset(ServeLabState.Default, preset);
+            var sol = ServeLabSolver.Solve(state);
+
+            Assert.True(sol.Window.IsFeasible, $"Preset {preset.Name} should have a feasible window.");
+            Assert.False(sol.HitsNet, $"Preset {preset.Name} at safest target should clear the net.");
+            Assert.NotNull(sol.SafeTarget);
+            Assert.True(sol.Odds.PIn > 0.25, $"Preset {preset.Name} expected reasonable in-rate, got {sol.Odds.PIn:P1}");
+            Assert.NotEmpty(sol.DisplayPath);
+        }
+    }
+
+    [Fact]
+    public void StandingBackSweep_DoesNotIncreaseMarginForFlatRecServe()
+    {
+        var flat = ServeLabSolver.ApplyPreset(ServeLabState.Default, ServeLabSolver.Presets[0]);
+        var sweep = ServeLabSolver.ComputeStandingBackSweep(flat);
+
+        Assert.Equal(15, sweep.Count);
+        var atBaseline = sweep.Single(p => Math.Abs(p.BehindM) < 1e-6);
+        var at3mBack = sweep.Single(p => Math.Abs(p.BehindM - 3.0) < 1e-6);
+
+        // HANDOFF.md section 2 finding: standing further back does not increase the margin.
+        Assert.True(at3mBack.BestInRate <= atBaseline.BestInRate + 0.01,
+            $"Expected standing 3 m back ({at3mBack.BestInRate:P1}) not to beat baseline ({atBaseline.BestInRate:P1}).");
+    }
+}

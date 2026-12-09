@@ -101,12 +101,14 @@ html, body {
 }
 
 .sl-btn {
+    display: inline-block;
     background: var(--sl-accent);
     color: #fff;
     border: 0;
     border-radius: 8px;
     padding: 8px 14px;
     font: 600 14px inherit;
+    text-decoration: none;
     cursor: pointer;
 }
 

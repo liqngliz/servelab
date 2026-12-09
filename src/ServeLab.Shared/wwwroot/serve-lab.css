@@ -1,0 +1,456 @@
+@font-face {
+    font-family: "Barlow";
+    font-style: normal;
+    font-weight: 400;
+    font-display: swap;
+    src: url("fonts/barlow-400.woff2") format("woff2");
+}
+
+@font-face {
+    font-family: "Barlow";
+    font-style: normal;
+    font-weight: 500;
+    font-display: swap;
+    src: url("fonts/barlow-500.woff2") format("woff2");
+}
+
+@font-face {
+    font-family: "Barlow";
+    font-style: normal;
+    font-weight: 600;
+    font-display: swap;
+    src: url("fonts/barlow-600.woff2") format("woff2");
+}
+
+@font-face {
+    font-family: "Barlow Condensed";
+    font-style: normal;
+    font-weight: 600;
+    font-display: swap;
+    src: url("fonts/barlow-condensed-600.woff2") format("woff2");
+}
+
+@font-face {
+    font-family: "Barlow Condensed";
+    font-style: normal;
+    font-weight: 700;
+    font-display: swap;
+    src: url("fonts/barlow-condensed-700.woff2") format("woff2");
+}
+
+.lab-root {
+    --bg: light-dark(#ffffff, #0a1420);
+    --ink: light-dark(#0d1b2a, #e6edf5);
+    --mute: light-dark(#566577, #9aabbd);
+    --line: light-dark(#d6dee8, #243447);
+    --panel: light-dark(#f6f8fb, #101d2c);
+    --court: #2f6db5;
+    --ball: #d6f23a;
+    --net: #e0533d;
+    --long: #e89a22;
+    --in: #2f9e5a;
+    --stad: #0b1a2b;
+    font-family: "Barlow", system-ui, sans-serif;
+}
+
+.lab-root h1,
+.lab-root h2,
+.lab-root .num {
+    font-family: "Barlow Condensed", "Barlow", sans-serif;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+}
+
+.lab-root svg text {
+    paint-order: stroke;
+    stroke: var(--stad);
+    stroke-width: 4px;
+    stroke-linejoin: round;
+}
+
+.lab-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 10px 24px;
+    margin-bottom: 14px;
+}
+
+.lab-head h1 {
+    font-size: clamp(32px, 4vw, 46px);
+    line-height: 1.05;
+    margin: 0;
+}
+
+.lab-head p {
+    margin: 4px 0 0;
+    color: var(--mute);
+    max-width: 60ch;
+}
+
+.lab-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.lab-chip {
+    font: 500 14px "Barlow", sans-serif;
+    color: var(--ink);
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 8px 13px;
+    min-height: 40px;
+    cursor: pointer;
+}
+
+.lab-chip:hover {
+    border-color: var(--court);
+}
+
+.lab-chip[aria-pressed="true"] {
+    background: var(--court);
+    border-color: var(--court);
+    color: #fff;
+}
+
+.lab-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 340px;
+    gap: 20px;
+    align-items: start;
+}
+
+@media (max-width: 900px) {
+    .lab-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+.lab-fig {
+    position: relative;
+    height: clamp(300px, 42vw, 430px);
+    background: var(--stad);
+    border-radius: 14px;
+    overflow: hidden;
+}
+
+.lab-fig > svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+}
+
+.lab-badge {
+    position: absolute;
+    top: 12px;
+    left: 14px;
+    font: 600 14px "Barlow", sans-serif;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.12);
+    color: #fff;
+}
+
+.lab-badge.bad {
+    background: var(--net);
+}
+
+.lab-badge.warn {
+    background: var(--long);
+    color: #1a1200;
+}
+
+.lab-board {
+    display: grid;
+    grid-template-columns: 1.3fr repeat(3, minmax(0, 1fr));
+    gap: 1px;
+    background: var(--line);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    overflow: hidden;
+    margin-top: 12px;
+}
+
+.lab-board > div {
+    background: var(--bg);
+    padding: 10px 14px;
+}
+
+.lab-board .k {
+    font-size: 13px;
+    color: var(--mute);
+}
+
+.lab-board .num {
+    font-size: 30px;
+    line-height: 1.1;
+    white-space: nowrap;
+}
+
+.lab-board .s {
+    font-size: 13px;
+    color: var(--mute);
+    white-space: nowrap;
+}
+
+.lab-board .big .num {
+    font-size: 52px;
+}
+
+@media (max-width: 620px) {
+    .lab-board {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .lab-board .big {
+        grid-column: 1 / -1;
+    }
+    .lab-board .num {
+        font-size: 24px;
+    }
+    .lab-board > div {
+        padding: 8px 10px;
+    }
+    .lab-board .s {
+        white-space: normal;
+    }
+}
+
+.lab-sticky {
+    display: none;
+}
+
+@media (max-width: 900px) {
+    .lab-sticky {
+        display: flex;
+        position: sticky;
+        top: 0;
+        z-index: 5;
+        gap: 14px;
+        justify-content: space-between;
+        background: var(--stad);
+        color: #fff;
+        padding: 8px 14px;
+        border-radius: 0 0 10px 10px;
+        font: 600 14px "Barlow", sans-serif;
+    }
+}
+
+.lab-two {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 20px;
+    margin-top: 22px;
+}
+
+@media (max-width: 700px) {
+    .lab-two {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+.lab-root h2 {
+    font-size: 24px;
+    line-height: 1.1;
+    margin: 0 0 2px;
+}
+
+.lab-sub {
+    font-size: 14px;
+    color: var(--mute);
+    margin: 0 0 8px;
+}
+
+.lab-chart {
+    position: relative;
+    height: 190px;
+}
+
+.lab-chart > svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+}
+
+.lab-chart svg text {
+    stroke: var(--bg);
+}
+
+.lab-pins {
+    margin-top: 22px;
+}
+
+.lab-tw {
+    overflow-x: auto;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+}
+
+.lab-tw table {
+    border-collapse: collapse;
+    width: 100%;
+    font-size: 14px;
+}
+
+.lab-tw th,
+.lab-tw td {
+    padding: 8px;
+    text-align: right;
+    white-space: nowrap;
+    border-bottom: 1px solid var(--line);
+}
+
+.lab-tw th {
+    font-weight: 600;
+    color: var(--mute);
+    font-size: 13px;
+}
+
+.lab-tw th:first-child,
+.lab-tw td:first-child {
+    text-align: left;
+}
+
+.lab-tw tr:last-child td {
+    border-bottom: 0;
+}
+
+.lab-sw {
+    display: inline-block;
+    width: 18px;
+    height: 3px;
+    border-radius: 2px;
+    vertical-align: middle;
+    margin-right: 8px;
+}
+
+.lab-x {
+    border: 0;
+    background: none;
+    color: var(--mute);
+    font-size: 18px;
+    cursor: pointer;
+    min-width: 32px;
+    min-height: 32px;
+}
+
+.lab-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+}
+
+.lab-btn {
+    font: 600 15px "Barlow", sans-serif;
+    background: var(--court);
+    color: #fff;
+    border: 0;
+    border-radius: 10px;
+    padding: 10px 16px;
+    min-height: 44px;
+    cursor: pointer;
+}
+
+.lab-btn.ghost {
+    background: transparent;
+    color: var(--ink);
+    border: 1px solid var(--line);
+}
+
+.lab-aside {
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 16px;
+    background: var(--panel);
+}
+
+@media (min-width: 901px) {
+    .lab-aside {
+        position: sticky;
+        top: 12px;
+    }
+}
+
+.lab-aside fieldset {
+    border: 0;
+    padding: 0;
+    margin: 0 0 14px;
+}
+
+.lab-aside legend {
+    font: 700 19px "Barlow Condensed", sans-serif;
+    padding: 0;
+    margin-bottom: 4px;
+}
+
+.lab-ctl {
+    margin: 8px 0 12px;
+}
+
+.lab-ctl label {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 15px;
+    font-weight: 500;
+}
+
+.lab-ctl output {
+    font: 700 17px "Barlow Condensed", sans-serif;
+    white-space: nowrap;
+}
+
+.lab-ctl small {
+    display: block;
+    color: var(--mute);
+    font-size: 13px;
+    line-height: 1.35;
+}
+
+.lab-aside input[type="range"] {
+    width: 100%;
+    height: 30px;
+    margin: 2px 0;
+    accent-color: var(--court);
+    cursor: pointer;
+}
+
+.lab-seg,
+.lab-tog {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.lab-tog label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 6px 12px;
+    font-size: 14px;
+    background: var(--bg);
+    cursor: pointer;
+    min-height: 40px;
+}
+
+.lab-notes {
+    margin-top: 28px;
+    color: var(--mute);
+    font-size: 14px;
+    max-width: 80ch;
+}
+
+.lab-notes summary {
+    cursor: pointer;
+    color: var(--ink);
+    font-weight: 600;
+}

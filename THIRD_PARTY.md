@@ -26,3 +26,9 @@ Every external package or pretrained model adopted in this repository is listed 
 | Model | Source | Licence | Notes |
 |---|---|---|---|
 | `WASB-SBDT` Tennis (`wasb_tennis_best.pth.tar` exported locally to `wasb_tennis.onnx`) | `github.com/nttcom/WASB-SBDT` (`MODEL_ZOO.md`) | MIT (Copyright (c) 2023 NTT Communications Corporation) | Weights kept outside Git. Trained on the NYCU/NCTU TrackNet tennis dataset; review dataset provenance before commercial distribution. |
+
+## Fonts
+
+| Font | Source | Licence | Used in |
+|---|---|---|---|
+| `Barlow` (400, 500, 600) & `Barlow Condensed` (600, 700) WOFF2 | Fontsource / Jeremy Tribby (`github.com/jpt/barlow`) | SIL Open Font License 1.1 | `ServeLab.Shared` (self-hosted, no external CDN requests) |

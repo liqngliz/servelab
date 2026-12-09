@@ -1,0 +1,707 @@
+@page "/lab"
+@using System.Globalization
+@using System.Text
+@using System.Text.Json
+@using Microsoft.JSInterop
+@using ServeLab.Core.Physics
+@inject IJSRuntime JS
+
+<PageTitle>Serve Lab - @ServeLabInfo.ProductName</PageTitle>
+
+<div class="lab-root">
+    <div class="lab-head">
+        <div>
+            <h1>Serve lab</h1>
+            <p>Pick how deep the serve should land. The lab works out the launch angle, shows the bounce, and tells you how often it goes in with your aim scatter.</p>
+        </div>
+        <div class="lab-presets">
+            <div class="lab-presets" id="presets" aria-label="Presets">
+                @for (var i = 0; i < ServeLabSolver.Presets.Count; i++)
+                {
+                    var idx = i;
+                    var p = ServeLabSolver.Presets[idx];
+                    <button class="lab-chip" data-p="@idx" @onclick="() => ApplyPresetAsync(p)">@p.Name</button>
+                }
+            </div>
+            <button class="lab-chip" id="reset" title="Back to the starting serve, clear pins" @onclick="ResetAsync">Reset</button>
+        </div>
+    </div>
+
+    <div class="lab-grid">
+        <div>
+            <div class="lab-fig" id="fig">
+                @{
+                    const double cw = 880.0;
+                    const double ch = 410.0;
+                    var surfColors = SurfaceColors(_state.SurfaceKey);
+                    var x0 = Math.Min(-_state.BehindBaselineM, 0.0) - 1.2;
+                    var rx = PhysicsConstants.XFarBaseline + _state.ReceiverBehindBaselineM;
+                    var x1 = Math.Max(rx, PhysicsConstants.XFarBaseline) + 2.2;
+                    var zTop = Math.Max(_state.ContactHeightM, _sol.Main.BouncePeakZ ?? 0.0);
+                    foreach (var pin in _pins) zTop = Math.Max(zTop, pin.ZMax);
+                    zTop = Math.Max(zTop + 0.7, 2.6);
+                    var gy = ch - 34.0;
+                    double Xc(double x) => (x - x0) / (x1 - x0) * cw;
+                    double Zc(double z) => gy - z / zTop * (gy - 26.0);
+                }
+                <svg id="court" viewBox="0 0 880 410" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Side view of the serve trajectory">
+                    <defs>
+                        <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0" stop-color="#0b1a2b" />
+                            <stop offset="1" stop-color="#13314f" />
+                        </linearGradient>
+                    </defs>
+                    <rect width="@F(cw)" height="@F(gy)" fill="url(#sky)" />
+                    <rect y="@F(gy)" width="@F(cw)" height="@F(ch - gy)" fill="@surfColors.Outer" />
+                    <rect x="@F(Xc(0))" y="@F(gy)" width="@F(Xc(PhysicsConstants.XFarBaseline) - Xc(0))" height="6" fill="@surfColors.Court" />
+                    <line x1="@F(Xc(0))" x2="@F(Xc(0))" y1="@F(gy)" y2="@F(gy + 6)" stroke="#fff" stroke-width="3" />
+                    <line x1="@F(Xc(PhysicsConstants.XServiceLine))" x2="@F(Xc(PhysicsConstants.XServiceLine))" y1="@F(gy)" y2="@F(gy + 6)" stroke="#fff" stroke-width="2" />
+                    <line x1="@F(Xc(PhysicsConstants.XFarBaseline))" x2="@F(Xc(PhysicsConstants.XFarBaseline))" y1="@F(gy)" y2="@F(gy + 6)" stroke="#fff" stroke-width="3" />
+                    <rect x="@F(Xc(PhysicsConstants.XServiceLine) - 1)" y="@F(gy - 1)" width="2" height="1" fill="#fff" />
+
+                    @if (_sol.Window.IsFeasible && _sol.LowEdge?.Path is { Count: > 1 } loPath && _sol.HighEdge?.Path is { Count: > 1 } hiPath)
+                    {
+                        var loPts = ServeLabSolver.DownsamplePath(loPath, 6);
+                        var hiPts = ServeLabSolver.DownsamplePath(hiPath, 6);
+                        <path d="@BuildFanPath(loPts, hiPts, Xc, Zc)" fill="rgba(214,242,58,.13)" />
+                    }
+
+                    <line x1="@F(Xc(PhysicsConstants.XNet))" x2="@F(Xc(PhysicsConstants.XNet))" y1="@F(gy)" y2="@F(Zc(PhysicsConstants.NetHeightCentre))" stroke="#e9eef4" stroke-width="3" />
+                    <line x1="@F(Xc(-_state.BehindBaselineM))" x2="@F(Xc(-_state.BehindBaselineM))" y1="@F(gy)" y2="@F(Zc(_state.ContactHeightM))" stroke="rgba(255,255,255,.35)" stroke-dasharray="3 4" />
+                    <line x1="@F(Xc(rx))" x2="@F(Xc(rx))" y1="@F(gy)" y2="@F(Zc(2.2))" stroke="rgba(255,255,255,.35)" stroke-dasharray="3 4" />
+
+                    @foreach (var pin in _pins)
+                    {
+                        <path d="@BuildPolylinePath(pin.Path, Xc, Zc)" fill="none" stroke="@pin.Color" stroke-width="2" stroke-dasharray="6 5" opacity=".9" />
+                    }
+
+                    @if (_sol.DisplayPath.Count > 1)
+                    {
+                        <path d="@BuildPolylinePath(_sol.DisplayPath, Xc, Zc)" fill="none" stroke="@(_sol.HitsNet ? "#ff7a66" : "var(--ball)")" stroke-width="3" stroke-linecap="round" />
+                    }
+
+                    <circle cx="@F(Xc(-_state.BehindBaselineM))" cy="@F(Zc(_state.ContactHeightM))" r="5" fill="var(--ball)" />
+
+                    @SvgText(Math.Max(Xc(0), 30), ch - 10, "baseline")
+                    @SvgText(Xc(PhysicsConstants.XNet), ch - 10, "net")
+                    @SvgText(Xc(PhysicsConstants.XServiceLine), ch - 10, "service line")
+                    @SvgText(Math.Min(Xc(PhysicsConstants.XFarBaseline), cw - 30), ch - 10, "baseline")
+                    @SvgText(Xc(-_state.BehindBaselineM) + 8, Zc(0.35), $"contact {F2(_state.ContactHeightM)} m", "start")
+
+                    @if (!_sol.HitsNet)
+                    {
+                        @SvgText(Xc(PhysicsConstants.XNet) - 8, Zc(PhysicsConstants.NetHeightCentre) + 4, $"+{Math.Round(_sol.NetClearanceM * 100)} cm", "end", "#fff", 13)
+                        @if (_sol.Main.XLand.HasValue)
+                        {
+                            <circle cx="@F(Xc(_sol.Main.XLand.Value))" cy="@F(Zc(PhysicsConstants.Radius))" r="5" fill="none" stroke="var(--ball)" stroke-width="2" />
+                        }
+                        @if (_sol.Main.BouncePeakZ is > 0.1 && _sol.Main.BouncePeakX.HasValue)
+                        {
+                            <circle cx="@F(Xc(_sol.Main.BouncePeakX.Value))" cy="@F(Zc(_sol.Main.BouncePeakZ.Value))" r="3.5" fill="#fff" />
+                            @SvgText(Xc(_sol.Main.BouncePeakX.Value), Zc(_sol.Main.BouncePeakZ.Value) - 10, $"peak {F2(_sol.Main.BouncePeakZ.Value)} m")
+                        }
+                        @if (_sol.Main.ZReceiver.HasValue)
+                        {
+                            var zr = _sol.Main.ZReceiver.Value;
+                            <circle cx="@F(Xc(rx))" cy="@F(Zc(zr))" r="4" fill="var(--ball)" />
+                            @SvgText(Xc(rx) - 8, Zc(zr) + (zr > 1.4 ? 18 : -12), $"{F2(zr)} m", "end")
+                        }
+                    }
+                    else
+                    {
+                        @SvgText(Xc(PhysicsConstants.XNet) - 8, Zc(PhysicsConstants.NetHeightCentre) - 12, "net", "end", "#ff9a8a")
+                    }
+
+                    @SvgText(Xc(rx), Zc(2.2) - 8, "receiver")
+                </svg>
+                <span class="@BadgeClass" id="badge">@BadgeText</span>
+            </div>
+
+            <div class="lab-sticky" id="sticky">
+                <span>@Pct(_sol.Odds.PIn) in</span>
+                <span>@F0(_state.SpeedKmh) km/h · @F0(_state.SpinRpm) rpm</span>
+                <span>@(!_sol.HitsNet && _sol.Main.ZReceiver.HasValue ? $"{F2(_sol.Main.ZReceiver.Value)} m at receiver" : "")</span>
+            </div>
+
+            <div class="lab-board" id="board">
+                <div class="big">
+                    <div class="k">Chance it lands in</div>
+                    <div class="num" id="pIn">@Pct(_sol.Odds.PIn)</div>
+                    <div class="s" id="pSplit">net @Pct(_sol.Odds.PNet) · long @Pct(_sol.Odds.PLong) (±@F2(_state.AimScatterDeg)°)</div>
+                </div>
+                <div>
+                    <div class="k">Launch angle</div>
+                    <div class="num" id="rTh">@FormatAngle(_sol.AimDeg)</div>
+                    <div class="s" id="rClr">@(_sol.HitsNet ? "into the net" : $"clears net by {Math.Round(_sol.NetClearanceM * 100)} cm")</div>
+                </div>
+                <div>
+                    <div class="k">Bounce peak</div>
+                    <div class="num" id="rPk">@(!_sol.HitsNet && _sol.Main.BouncePeakZ.HasValue ? $"{F2(_sol.Main.BouncePeakZ.Value)} m" : "–")</div>
+                    <div class="s" id="rPkX">@BouncePeakPositionText</div>
+                </div>
+                <div>
+                    <div class="k">At the receiver</div>
+                    <div class="num" id="rRx">@(!_sol.HitsNet && _sol.Main.ZReceiver.HasValue ? $"{F2(_sol.Main.ZReceiver.Value)} m" : "–")</div>
+                    <div class="s" id="rRxT">@ReceiverDetailText</div>
+                </div>
+            </div>
+
+            <section class="lab-two">
+                <div>
+                    <h2 id="mTitle">@MarginTitle</h2>
+                    <p class="lab-sub">Launch angles that hit the net, land in, or go long. The curve is your aim scatter around the angle for your target.</p>
+                    <div class="lab-chart">
+                        @{
+                            const double mw = 430.0;
+                            const double mh = 190.0;
+                            var sg = _state.AimScatterDeg;
+                            var lo = _sol.Window.LowDeg;
+                            var hi = _sol.Window.IsFeasible ? _sol.Window.HighDeg : _sol.Window.LowDeg;
+                            var a0 = Math.Min(lo, _sol.AimDeg) - 3.2 * sg;
+                            var a1 = Math.Max(hi, _sol.AimDeg) + 3.2 * sg;
+                            const double mPad = 14.0;
+                            const double mBase = mh - 40.0;
+                            const double mTop = 34.0;
+                            double Xm(double a) => mPad + (a - a0) / (a1 - a0) * (mw - 2 * mPad);
+                            double G(double a) => Math.Exp(-0.5 * Math.Pow((a - _sol.AimDeg) / sg, 2));
+                            var tickStep = (a1 - a0) > 12 ? 4 : (a1 - a0) > 6 ? 2 : 1;
+                            var firstTick = Math.Ceiling(a0 / tickStep) * tickStep;
+                        }
+                        <svg id="margin" viewBox="0 0 430 190" preserveAspectRatio="xMidYMid meet">
+                            <path d="@BuildGaussianArea(a0, lo, Xm, G, mBase, mTop)" fill="var(--net)" opacity=".85" />
+                            @if (_sol.Window.IsFeasible)
+                            {
+                                <path d="@BuildGaussianArea(lo, hi, Xm, G, mBase, mTop)" fill="var(--in)" opacity=".85" />
+                            }
+                            <path d="@BuildGaussianArea(hi, a1, Xm, G, mBase, mTop)" fill="var(--long)" opacity=".85" />
+                            <line x1="@F(mPad)" x2="@F(mw - mPad)" y1="@F(mBase)" y2="@F(mBase)" stroke="var(--line)" />
+                            <line x1="@F(Xm(_sol.AimDeg))" x2="@F(Xm(_sol.AimDeg))" y1="@F(mTop - 8)" y2="@F(mBase)" stroke="var(--ink)" stroke-dasharray="3 3" />
+                            @SvgText(Xm(_sol.AimDeg), mTop - 14, $"aim {FormatAngle(_sol.AimDeg)}", "middle", "var(--ink)", 14)
+                            @for (var a = firstTick; a <= a1 + 1e-6; a += tickStep)
+                            {
+                                var tickLabel = (a > 0 ? "+" : "") + a.ToString("0", CultureInfo.InvariantCulture) + "°";
+                                @SvgText(Xm(a), mBase + 18, tickLabel, "middle", "var(--ink)", 14)
+                            }
+                            @SvgText(mPad, mh - 4, "down", "start", "var(--ink)", 14)
+                            @SvgText(mw - mPad, mh - 4, "up", "end", "var(--ink)", 14)
+                            @if (_sol.Odds.PNet > 0.005)
+                            {
+                                var xm = Math.Clamp(Xm(0.5 * (a0 + lo)), 40, mw - 40);
+                                @SvgText(xm, mTop + 4, $"net {Pct(_sol.Odds.PNet)}", "middle", "var(--net)", 15, 600)
+                            }
+                            @if (_sol.Odds.PLong > 0.005)
+                            {
+                                var xm = Math.Clamp(Xm(0.5 * (hi + a1)), 40, mw - 40);
+                                @SvgText(xm, mTop + 4, $"long {Pct(_sol.Odds.PLong)}", "middle", "var(--long)", 15, 600)
+                            }
+                        </svg>
+                    </div>
+                </div>
+
+                <div>
+                    <h2 id="sTitle">@SweepTitle</h2>
+                    <p class="lab-sub" id="sSub">@SweepSubtitle</p>
+                    <div class="lab-chart">
+                        @{
+                            const double sw = 430.0;
+                            const double sh = 190.0;
+                            const double sl = 40.0;
+                            const double sr = 16.0;
+                            const double st = 26.0;
+                            const double sb = 30.0;
+                            double Xs(double d) => sl + (d + 1.0) / 7.0 * (sw - sl - sr);
+                            double Ys(double p) => st + (1.0 - p) * (sh - st - sb);
+                            var curSweep = CurrentSweepPoint;
+                        }
+                        <svg id="sweep" viewBox="0 0 430 190" preserveAspectRatio="xMidYMid meet">
+                            @foreach (var p in new[] { 0.0, 0.25, 0.5, 0.75, 1.0 })
+                            {
+                                <line x1="@F(sl)" x2="@F(sw - sr)" y1="@F(Ys(p))" y2="@F(Ys(p))" stroke="var(--line)" />
+                                @SvgText(sl - 6, Ys(p) + 5, $"{(int)Math.Round(p * 100)}%", "end", "var(--mute)", 13)
+                            }
+                            @for (var d = -1; d <= 6; d++)
+                            {
+                                @SvgText(Xs(d), sh - 8, $"{d} m", "middle", "var(--mute)", 13)
+                            }
+                            @if (_sweep.Count > 1)
+                            {
+                                <path d="@BuildSweepPath(_sweep, Xs, Ys)" fill="none" stroke="var(--court)" stroke-width="2.5" />
+                            }
+                            @if (curSweep is not null)
+                            {
+                                <circle cx="@F(Xs(curSweep.BehindM))" cy="@F(Ys(curSweep.BestInRate))" r="6" fill="var(--court)" stroke="var(--bg)" stroke-width="2" />
+                            }
+                        </svg>
+                    </div>
+                </div>
+            </section>
+
+            <section class="lab-pins">
+                <div class="lab-row">
+                    <div>
+                        <h2>Compare serves</h2>
+                        <p class="lab-sub">Pin the current serve to keep its path on the court and its numbers here.</p>
+                    </div>
+                    <button class="lab-btn" id="pin" @onclick="() => PinCurrent()">Pin this serve</button>
+                </div>
+                <div class="lab-tw">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Serve</th>
+                                <th>Speed</th>
+                                <th>Spin</th>
+                                <th>Lands inside</th>
+                                <th>Chance in</th>
+                                <th>Over net</th>
+                                <th>Bounce peak</th>
+                                <th>At receiver</th>
+                                <th>Time</th>
+                                <th></th>
+                            </tr>
+                        </thead>
+                        <tbody id="pinRows">
+                            @if (_pins.Count == 0)
+                            {
+                                <tr><td colspan="10" style="text-align:left;color:var(--mute)">No pinned serves yet.</td></tr>
+                            }
+                            else
+                            {
+                                @for (var i = 0; i < _pins.Count; i++)
+                                {
+                                    var idx = i;
+                                    var pin = _pins[idx];
+                                    <tr>
+                                        <td><span class="lab-sw" style="background:@pin.Color"></span>@pin.Name</td>
+                                        <td>@F0(pin.SpeedKmh) km/h</td>
+                                        <td>@F0(pin.SpinRpm) rpm</td>
+                                        <td>@pin.DepthText</td>
+                                        <td>@pin.InRateText</td>
+                                        <td>@pin.ClearanceText</td>
+                                        <td>@pin.PeakText</td>
+                                        <td>@pin.ReceiverText</td>
+                                        <td>@pin.TimeText</td>
+                                        <td><button class="lab-x" aria-label="Remove" @onclick="() => RemovePin(idx)">×</button></td>
+                                    </tr>
+                                }
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        </div>
+
+        <aside class="lab-aside">
+            <fieldset>
+                <legend>Target</legend>
+                <div class="lab-ctl">
+                    <label for="depth">Lands inside the service line <output id="oDepth">@F2(_state.DepthInsideServiceLineM) m</output></label>
+                    <input type="range" id="depth" min="0" max="6" step="0.05" value="@F(_state.DepthInsideServiceLineM)" @oninput="OnDepthInput" />
+                    <div class="lab-row" style="margin:4px 0 0">
+                        <small id="safeTxt">@(_sol.SafeTarget is not null ? $"Safest: {F2(_sol.SafeTarget.DepthInsideServiceLineM)} m inside, {Pct(_sol.SafeTarget.InRate)} in" : "No angle lands in")</small>
+                        <button class="lab-btn ghost" id="safe" @onclick="ApplySafestTargetAsync">Safest target</button>
+                    </div>
+                </div>
+                <div class="lab-ctl">
+                    <label for="sig">Your aim scatter <output id="oSig">±@F2(_state.AimScatterDeg)°</output></label>
+                    <input type="range" id="sig" min="0.25" max="3" step="0.05" value="@F(_state.AimScatterDeg)" @oninput="OnScatterInput" />
+                    <small>Typical miss in launch angle. About ±1° is a steady day, ±1.5° a normal one, ±2° shaky.</small>
+                </div>
+            </fieldset>
+
+            <fieldset>
+                <legend>Serve</legend>
+                <div class="lab-ctl">
+                    <label for="kmh">Ball speed <output id="oKmh">@F0(_state.SpeedKmh) km/h · @Math.Round(_state.SpeedKmh / 1.609) mph</output></label>
+                    <input type="range" id="kmh" min="40" max="250" step="1" value="@F(_state.SpeedKmh)" @oninput="OnSpeedInput" />
+                </div>
+                <div class="lab-ctl">
+                    <label for="rpm">Spin <output id="oRpm">@F0(_state.SpinRpm) rpm</output></label>
+                    <input type="range" id="rpm" min="-1500" max="5000" step="50" value="@F(_state.SpinRpm)" @oninput="OnSpinInput" />
+                    <small>Positive is topspin (brushing up), negative is backspin. Rec players: up to about 1800; tour kick serves: 3000 to 4300.</small>
+                </div>
+            </fieldset>
+
+            <fieldset>
+                <legend>You</legend>
+                <div class="lab-ctl">
+                    <label for="H">Contact height <output id="oH">@F2(_state.ContactHeightM) m</output></label>
+                    <input type="range" id="H" min="1.8" max="3.3" step="0.01" value="@F(_state.ContactHeightM)" @oninput="OnHeightInput" />
+                    <small>Roughly 1.3 to 1.5 times your height.</small>
+                </div>
+                <div class="lab-ctl">
+                    <label for="back">Contact behind baseline <output id="oBack">@F1(_state.BehindBaselineM) m</output></label>
+                    <input type="range" id="back" min="-1" max="6" step="0.1" value="@F(_state.BehindBaselineM)" @oninput="OnBackInput" />
+                    <small>Negative means inside the court, from jumping forward.</small>
+                </div>
+            </fieldset>
+
+            <fieldset>
+                <legend>Court</legend>
+                <div class="lab-seg" id="surf">
+                    @foreach (var s in CourtSurface.All)
+                    {
+                        <button class="lab-chip" data-s="@s.Key" aria-pressed="@(_state.SurfaceKey == s.Key ? "true" : "false")" @onclick="() => SelectSurfaceAsync(s.Key)">@s.Name</button>
+                    }
+                </div>
+                <div class="lab-ctl">
+                    <label for="rxb">Receiver behind baseline <output id="oRxb">@F1(_state.ReceiverBehindBaselineM) m</output></label>
+                    <input type="range" id="rxb" min="-1" max="6" step="0.1" value="@F(_state.ReceiverBehindBaselineM)" @oninput="OnReceiverBackInput" />
+                </div>
+                <div class="lab-tog">
+                    <label><input type="checkbox" id="grav" checked="@_state.EnableGravity" @onchange="OnGravityChange" />Gravity</label>
+                    <label><input type="checkbox" id="drag" checked="@_state.EnableDrag" @onchange="OnDragChange" />Air drag</label>
+                    <label><input type="checkbox" id="magnus" checked="@_state.EnableMagnus" @onchange="OnMagnusChange" />Spin lift</label>
+                </div>
+            </fieldset>
+        </aside>
+    </div>
+
+    <details class="lab-notes">
+        <summary>How the lab works</summary>
+        <p>Each serve is integrated in small time steps (RK4) with gravity, air drag and spin lift. Drag and lift coefficients follow Štěpánek (1988) for spinning tennis balls. The ball is 57.7 g and 6.7 cm across, and the net is 0.914 m at the centre strap, so this is a serve down the T. A serve is in when the ball's centre lands inside the outer edge of the service line.</p>
+        <p>The bounce uses a coefficient of restitution and a friction coefficient: the ball either slides or grips. Approximate values are hard 0.75 / 0.6, clay 0.78 / 0.8 and grass 0.70 / 0.45. Spin decay in flight is ignored.</p>
+        <p>The chance in only counts errors in launch angle (up and down), spread as a bell curve with your aim scatter. Sideways misses, speed errors and wind are not counted, so a real in-rate will be somewhat lower. The presets for "you" use 2.35 m contact, a 120 km/h flat top speed and a 1800 rpm spin limit.</p>
+    </details>
+</div>
+
+@code {
+    private static readonly string[] PinColors = ["#ff8fb1", "#7fe3ff", "#ffb347", "#c9a7ff"];
+    private const string StorageKey = "servelab";
+
+    private ServeLabState _state = ServeLabState.Default;
+    private ServeLabSolution _sol = null!;
+    private IReadOnlyList<StandingBackPoint> _sweep = [];
+    private readonly List<PinnedServe> _pins = [];
+
+    protected override void OnInitialized()
+    {
+        Boot(_state);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            var saved = await JS.InvokeAsync<string?>("localStorage.getItem", StorageKey);
+            if (!string.IsNullOrWhiteSpace(saved))
+            {
+                var parsed = JsonSerializer.Deserialize<ServeLabState>(saved);
+                if (parsed is not null)
+                {
+                    _state = parsed;
+                    Recompute(recomputeSweep: true);
+                    StateHasChanged();
+                }
+            }
+        }
+        catch (JSException)
+        {
+        }
+        catch (JsonException)
+        {
+        }
+    }
+
+    private void Boot(ServeLabState startState)
+    {
+        _pins.Clear();
+        var flatState = ServeLabSolver.ApplyPreset(ServeLabState.Default, ServeLabSolver.Presets[0]);
+        _state = flatState;
+        _sol = ServeLabSolver.Solve(_state);
+        PinCurrent("Your flat 1st (120 km/h)");
+
+        _state = startState;
+        Recompute(recomputeSweep: true);
+    }
+
+    private void Recompute(bool recomputeSweep)
+    {
+        _sol = ServeLabSolver.Solve(_state);
+        if (recomputeSweep)
+            _sweep = ServeLabSolver.ComputeStandingBackSweep(_state);
+    }
+
+    private async Task SaveAsync()
+    {
+        try
+        {
+            var json = JsonSerializer.Serialize(_state);
+            await JS.InvokeVoidAsync("localStorage.setItem", StorageKey, json);
+        }
+        catch (JSException)
+        {
+        }
+    }
+
+    private async Task UpdateStateAsync(ServeLabState next, bool recomputeSweep)
+    {
+        _state = next;
+        Recompute(recomputeSweep);
+        await SaveAsync();
+    }
+
+    private Task OnDepthInput(ChangeEventArgs e) => UpdateStateAsync(_state with { DepthInsideServiceLineM = ParseDouble(e, _state.DepthInsideServiceLineM) }, recomputeSweep: false);
+    private Task OnScatterInput(ChangeEventArgs e) => UpdateStateAsync(_state with { AimScatterDeg = ParseDouble(e, _state.AimScatterDeg) }, recomputeSweep: true);
+    private Task OnSpeedInput(ChangeEventArgs e) => UpdateStateAsync(_state with { SpeedKmh = ParseDouble(e, _state.SpeedKmh) }, recomputeSweep: true);
+    private Task OnSpinInput(ChangeEventArgs e) => UpdateStateAsync(_state with { SpinRpm = ParseDouble(e, _state.SpinRpm) }, recomputeSweep: true);
+    private Task OnHeightInput(ChangeEventArgs e) => UpdateStateAsync(_state with { ContactHeightM = ParseDouble(e, _state.ContactHeightM) }, recomputeSweep: true);
+    private Task OnBackInput(ChangeEventArgs e) => UpdateStateAsync(_state with { BehindBaselineM = ParseDouble(e, _state.BehindBaselineM) }, recomputeSweep: true);
+    private Task OnReceiverBackInput(ChangeEventArgs e) => UpdateStateAsync(_state with { ReceiverBehindBaselineM = ParseDouble(e, _state.ReceiverBehindBaselineM) }, recomputeSweep: true);
+    private Task OnGravityChange(ChangeEventArgs e) => UpdateStateAsync(_state with { EnableGravity = e.Value is true }, recomputeSweep: true);
+    private Task OnDragChange(ChangeEventArgs e) => UpdateStateAsync(_state with { EnableDrag = e.Value is true }, recomputeSweep: true);
+    private Task OnMagnusChange(ChangeEventArgs e) => UpdateStateAsync(_state with { EnableMagnus = e.Value is true }, recomputeSweep: true);
+    private Task SelectSurfaceAsync(string key) => UpdateStateAsync(_state with { SurfaceKey = key }, recomputeSweep: false);
+    private Task ApplyPresetAsync(ServeLabPreset preset) => UpdateStateAsync(ServeLabSolver.ApplyPreset(_state, preset), recomputeSweep: true);
+
+    private Task ApplySafestTargetAsync()
+    {
+        if (_sol.SafeTarget is null) return Task.CompletedTask;
+        var d = Math.Clamp(Math.Round(_sol.SafeTarget.DepthInsideServiceLineM, 2, MidpointRounding.AwayFromZero), 0.0, 6.0);
+        return UpdateStateAsync(_state with { DepthInsideServiceLineM = d }, recomputeSweep: false);
+    }
+
+    private async Task ResetAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("localStorage.removeItem", StorageKey);
+        }
+        catch (JSException)
+        {
+        }
+
+        Boot(ServeLabState.Default);
+    }
+
+    private void PinCurrent(string? customName = null)
+    {
+        if (_sol.DisplayPath.Count == 0) return;
+        if (_pins.Count >= 4) _pins.RemoveAt(0);
+
+        var used = _pins.Select(p => p.Color).ToHashSet(StringComparer.Ordinal);
+        var color = PinColors.First(c => !used.Contains(c));
+        var ok = !_sol.HitsNet;
+        var m = _sol.Main;
+        var backSuffix = Math.Abs(_state.BehindBaselineM) > 1e-6 ? $", {F1(_state.BehindBaselineM)} m back" : "";
+        var name = customName ?? $"{F0(_state.SpeedKmh)} km/h, {F0(_state.SpinRpm)} rpm{backSuffix}";
+
+        _pins.Add(new PinnedServe(
+            Name: name,
+            Color: color,
+            Path: _sol.DisplayPath,
+            ZMax: _sol.DisplayPath.Max(p => p.Z),
+            SpeedKmh: _state.SpeedKmh,
+            SpinRpm: _state.SpinRpm,
+            DepthText: ok && m.XLand.HasValue ? $"{F2(PhysicsConstants.XServiceLine - m.XLand.Value)} m" : "net",
+            InRateText: Pct(_sol.Odds.PIn),
+            ClearanceText: ok ? $"{Math.Round(_sol.NetClearanceM * 100)} cm" : "–",
+            PeakText: ok && m.BouncePeakZ.HasValue ? $"{F2(m.BouncePeakZ.Value)} m" : "–",
+            ReceiverText: ok && m.ZReceiver.HasValue ? $"{F2(m.ZReceiver.Value)} m" : "–",
+            TimeText: ok && m.TReceiver.HasValue ? $"{F2(m.TReceiver.Value)} s" : "–"));
+    }
+
+    private void RemovePin(int index)
+    {
+        if (index >= 0 && index < _pins.Count)
+            _pins.RemoveAt(index);
+    }
+
+    private string BadgeClass =>
+        _sol.HitsNet ? "lab-badge bad" :
+        !_sol.CanReachTarget || (_sol.Main.XLand ?? 0) > PhysicsConstants.XServiceLine ? "lab-badge warn" :
+        "lab-badge";
+
+    private string BadgeText
+    {
+        get
+        {
+            if (_sol.HitsNet) return "Into the net";
+            if (!_sol.CanReachTarget) return "Can't reach that depth at this speed";
+            if (_sol.Main.XLand > PhysicsConstants.XServiceLine) return "Long";
+            var inside = PhysicsConstants.XServiceLine - (_sol.Main.XLand ?? PhysicsConstants.XServiceLine);
+            return $"Lands {F2(inside)} m inside · {F1(_sol.Main.AngleInDeg ?? 0)}° in, {F1(_sol.Main.AngleOutDeg ?? 0)}° out";
+        }
+    }
+
+    private string MarginTitle =>
+        _sol.Window.IsFeasible
+            ? $"{Pct(_sol.Odds.PIn)} in, a {F1(_sol.Window.WidthDeg)}° window"
+            : "No angle lands in";
+
+    private string BouncePeakPositionText
+    {
+        get
+        {
+            if (_sol.HitsNet || !_sol.Main.BouncePeakX.HasValue) return string.Empty;
+            var dx = _sol.Main.BouncePeakX.Value - PhysicsConstants.XFarBaseline;
+            return $"{F1(Math.Abs(dx))} m {(dx >= 0 ? "behind" : "inside")} baseline";
+        }
+    }
+
+    private string ReceiverDetailText
+    {
+        get
+        {
+            if (_sol.HitsNet || !_sol.Main.BouncePeakZ.HasValue) return string.Empty;
+            if (_sol.Main.TReceiver.HasValue && _sol.Main.VReceiverMs.HasValue)
+                return $"after {F2(_sol.Main.TReceiver.Value)} s, {Math.Round(_sol.Main.VReceiverMs.Value * 3.6)} km/h";
+            return "bounces twice first";
+        }
+    }
+
+    private StandingBackPoint? CurrentSweepPoint =>
+        _sweep.Count == 0 ? null : _sweep.MinBy(s => Math.Abs(s.BehindM - _state.BehindBaselineM));
+
+    private StandingBackPoint? BestSweepPoint
+    {
+        get
+        {
+            if (_sweep.Count == 0) return null;
+            var best = _sweep[0];
+            foreach (var s in _sweep)
+            {
+                if (s.BestInRate > best.BestInRate + 1e-3)
+                    best = s;
+            }
+            return best;
+        }
+    }
+
+    private string SweepTitle
+    {
+        get
+        {
+            var cur = CurrentSweepPoint;
+            var best = BestSweepPoint;
+            if (cur is null || best is null) return "Standing back";
+            if (best.BestInRate - cur.BestInRate < 0.02)
+                return best.BehindM <= cur.BehindM ? "Standing further back doesn't help" : "Standing back barely changes it";
+            return $"{Pct(best.BestInRate)} in from {F(best.BehindM)} m back (now {Pct(cur.BestInRate)})";
+        }
+    }
+
+    private string SweepSubtitle
+    {
+        get
+        {
+            var cur = CurrentSweepPoint;
+            var best = BestSweepPoint;
+            if (cur is null || best is null) return "Chance in at the best aim, same speed and spin, for each spot behind the baseline.";
+            if (best.BestInRate - cur.BestInRate < 0.02)
+                return $"Chance in at the best aim, same speed and spin. You are at {F(cur.BehindM)} m: {Pct(cur.BestInRate)}.";
+            if (!best.ReceiverTimeSeconds.HasValue || !cur.ReceiverTimeSeconds.HasValue)
+                return "Chance in at the best aim, same speed and spin.";
+            var dt = best.ReceiverTimeSeconds.Value - cur.ReceiverTimeSeconds.Value;
+            return $"But the ball reaches the receiver {F2(Math.Abs(dt))} s {(dt > 0 ? "later" : "sooner")}, so it plays slower. Same speed and spin, best aim.";
+        }
+    }
+
+    private static (string Court, string Outer) SurfaceColors(string key) => key switch
+    {
+        "clay" => ("#c8643b", "#9d4a2a"),
+        "grass" => ("#4f8a3a", "#3b6a2c"),
+        _ => ("#2f6db5", "#22528a")
+    };
+
+    private static double ParseDouble(ChangeEventArgs e, double fallback) =>
+        double.TryParse(e.Value?.ToString(), CultureInfo.InvariantCulture, out var v) ? v : fallback;
+
+    private static string F(double v) => v.ToString("0.###", CultureInfo.InvariantCulture);
+    private static string F0(double v) => Math.Round(v).ToString("0", CultureInfo.InvariantCulture);
+    private static string F1(double v) => v.ToString("F1", CultureInfo.InvariantCulture);
+    private static string F2(double v) => v.ToString("F2", CultureInfo.InvariantCulture);
+    private static string Pct(double p) => $"{Math.Round(p * 100.0, MidpointRounding.AwayFromZero).ToString("0", CultureInfo.InvariantCulture)}%";
+
+    private static string FormatAngle(double a) =>
+        Math.Abs(a) < 0.05 ? "level" : $"{F1(Math.Abs(a))}° {(a > 0 ? "up" : "down")}";
+
+    private static string BuildPolylinePath(IReadOnlyList<Vec3> pts, Func<double, double> sx, Func<double, double> sz)
+    {
+        var sb = new StringBuilder(pts.Count * 14);
+        for (var i = 0; i < pts.Count; i++)
+        {
+            sb.Append(i == 0 ? 'M' : 'L');
+            sb.Append(sx(pts[i].X).ToString("F1", CultureInfo.InvariantCulture));
+            sb.Append(' ');
+            sb.Append(sz(pts[i].Z).ToString("F1", CultureInfo.InvariantCulture));
+        }
+        return sb.ToString();
+    }
+
+    private static string BuildFanPath(IReadOnlyList<Vec3> lo, IReadOnlyList<Vec3> hi, Func<double, double> sx, Func<double, double> sz)
+    {
+        var sb = new StringBuilder((lo.Count + hi.Count) * 14);
+        sb.Append(BuildPolylinePath(lo, sx, sz));
+        sb.Append('L');
+        sb.Append(sx(hi[^1].X).ToString("F1", CultureInfo.InvariantCulture));
+        sb.Append(' ');
+        sb.Append(sz(PhysicsConstants.Radius).ToString("F1", CultureInfo.InvariantCulture));
+        for (var i = hi.Count - 1; i >= 0; i--)
+        {
+            sb.Append('L');
+            sb.Append(sx(hi[i].X).ToString("F1", CultureInfo.InvariantCulture));
+            sb.Append(' ');
+            sb.Append(sz(hi[i].Z).ToString("F1", CultureInfo.InvariantCulture));
+        }
+        sb.Append('Z');
+        return sb.ToString();
+    }
+
+    private static string BuildGaussianArea(double u, double v, Func<double, double> sx, Func<double, double> g, double baseY, double topY)
+    {
+        var sb = new StringBuilder(600);
+        sb.Append('M').Append(sx(u).ToString("F1", CultureInfo.InvariantCulture)).Append(' ').Append(baseY.ToString("F1", CultureInfo.InvariantCulture));
+        for (var i = 0; i <= 40; i++)
+        {
+            var a = u + (v - u) * i / 40.0;
+            var y = baseY - g(a) * (baseY - topY);
+            sb.Append('L').Append(sx(a).ToString("F1", CultureInfo.InvariantCulture)).Append(' ').Append(y.ToString("F1", CultureInfo.InvariantCulture));
+        }
+        sb.Append('L').Append(sx(v).ToString("F1", CultureInfo.InvariantCulture)).Append(' ').Append(baseY.ToString("F1", CultureInfo.InvariantCulture)).Append('Z');
+        return sb.ToString();
+    }
+
+    private static string BuildSweepPath(IReadOnlyList<StandingBackPoint> pts, Func<double, double> sx, Func<double, double> sy)
+    {
+        var sb = new StringBuilder(pts.Count * 16);
+        for (var i = 0; i < pts.Count; i++)
+        {
+            sb.Append(i == 0 ? 'M' : 'L');
+            sb.Append(sx(pts[i].BehindM).ToString("F1", CultureInfo.InvariantCulture));
+            sb.Append(' ');
+            sb.Append(sy(pts[i].BestInRate).ToString("F1", CultureInfo.InvariantCulture));
+        }
+        return sb.ToString();
+    }
+
+    private static RenderFragment SvgText(double x, double y, string text, string anchor = "middle", string fill = "#fff", int size = 14, int weight = 400) => builder =>
+    {
+        builder.OpenElement(0, "text");
+        builder.AddAttribute(1, "x", x.ToString("F1", CultureInfo.InvariantCulture));
+        builder.AddAttribute(2, "y", y.ToString("F1", CultureInfo.InvariantCulture));
+        builder.AddAttribute(3, "fill", fill);
+        builder.AddAttribute(4, "font-size", size.ToString(CultureInfo.InvariantCulture));
+        if (weight != 400)
+            builder.AddAttribute(5, "font-weight", weight.ToString(CultureInfo.InvariantCulture));
+        builder.AddAttribute(6, "text-anchor", anchor);
+        builder.AddAttribute(7, "font-family", "Barlow,sans-serif");
+        builder.AddContent(8, text);
+        builder.CloseElement();
+    };
+
+    private sealed record PinnedServe(
+        string Name,
+        string Color,
+        IReadOnlyList<Vec3> Path,
+        double ZMax,
+        double SpeedKmh,
+        double SpinRpm,
+        string DepthText,
+        string InRateText,
+        string ClearanceText,
+        string PeakText,
+        string ReceiverText,
+        string TimeText);
+}
