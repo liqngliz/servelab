@@ -1,0 +1,93 @@
+namespace ServeLab.Pipeline;
+
+public enum CourtEnd
+{
+    Unknown,
+    Near,
+    Far
+}
+
+public enum ServeNumber
+{
+    Unknown,
+    First,
+    Second
+}
+
+public enum ServeResult
+{
+    Unknown,
+    In,
+    Fault
+}
+
+public sealed record VideoMetadata(
+    string MediaId,
+    int Width,
+    int Height,
+    double NominalFps,
+    double DurationSeconds,
+    string VideoCodec,
+    int RotationDegrees,
+    int AudioSampleRateHz,
+    int AudioChannels,
+    bool IsCodecSupported,
+    string? UnsupportedReason = null);
+
+public sealed record VideoFrame(
+    int Index,
+    double TimestampSeconds,
+    int Width,
+    int Height,
+    ReadOnlyMemory<byte> RgbaPixels);
+
+public sealed record AudioTrack(
+    int SampleRateHz,
+    int Channels,
+    float[] Samples);
+
+public sealed record DetectedServe(
+    double StartSeconds,
+    double ContactSeconds,
+    double EndSeconds,
+    CourtEnd ServerEnd,
+    ServeNumber ServeNumber,
+    double Confidence,
+    string? ServerLabel = null);
+
+public sealed record BallDetection(
+    int FrameIndex,
+    double TimestampSeconds,
+    double X,
+    double Y,
+    double Confidence,
+    double? StreakAngleRad = null);
+
+public sealed record CourtCalibration(
+    int FrameIndex,
+    double ReprojectionResidualPx,
+    bool IsValid);
+
+public sealed record PoseDetection(
+    int FrameIndex,
+    double TimestampSeconds,
+    double Confidence);
+
+public sealed record ServeMeasurement(
+    DetectedServe Serve,
+    double? SpeedKmh,
+    double? LaunchAngleDeg,
+    double? SpinRpm,
+    double? ContactHeightM,
+    double? BounceFromNetM,
+    double? BounceFromCentreM,
+    ServeResult Result,
+    double TrackingCoverage,
+    double? CalibrationResidualPx,
+    double? SpeedErrorBarKmh = null,
+    double? LaunchAngleErrorBarDeg = null);
+
+public sealed record VideoAnalysisResult(
+    VideoMetadata Metadata,
+    IReadOnlyList<DetectedServe> DetectedServes,
+    IReadOnlyList<ServeMeasurement> Measurements);

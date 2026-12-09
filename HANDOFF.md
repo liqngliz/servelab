@@ -382,10 +382,13 @@ Add about ±200–300 rpm of model uncertainty to spin unless the lift coefficie
 
 ## 7. Milestones
 
-1. **Browser speed test first,** then the **web solution skeleton** (no MAUI), plus Core physics port, passing the reference-vector tests. Then the Serve Lab running in the web host.
-   - Speed test: decode a 1080p30 clip (a serve clip upscaled with FFmpeg, section 5) with WebCodecs and run the ball detector through onnxruntime-web, on a Fairphone 4 class phone and a laptop, with WebGPU and with the WebAssembly fallback. Also time one physics fit in AOT-compiled C#.
-   - Report ms per frame and the estimated time for a 10-minute video after serve detection. If a phone can't finish in reasonable time, tell the owner before milestone 3 (section 9).
-2. **Validation runner** (section 5) for both video sets, with neutral IDs, the production-format presets, and reports, first against a stub pipeline.
+1. **Web solution skeleton, validation TDD harness, browser speed test, Core physics port, and Serve Lab** (no MAUI):
+   - **Solution skeleton + pipeline contracts:** all 7 projects from section 1 (`ServeLab.Core`, `ServeLab.Pipeline`, `ServeLab.Shared`, `ServeLab.Web`, `ServeLab.Core.Tests`, `ServeLab.Validation`, `ServeLab.E2E`), pipeline interfaces (`IVideoSource`, `IAudioSource`, `IServeDetector`, `IBallDetector`, `ICourtDetector`, `IPoseDetector`) and a stub pipeline, with `RunAOTCompilation=true` in Release for `ServeLab.Web`.
+   - **Validation and benchmark harness ahead of the pipeline (`ServeLab.Validation`, TDD):** moved forward from milestone 2 so video-splitting and per-serve measurement targets from section 5 are fixed in code before CV/ML work begins — blind dataset verification, neutral-ID staging outside Git, FFmpeg 7-preset converter cached outside Git (`servelab-data/converted/<preset>/`), full-video serve-splitting and clip-measurement scorers with section 5 target thresholds, scorer self-tests, and a red-baseline run against the stub pipeline.
+   - **Browser speed test:** decode a 1080p30 clip (reusing the `h264-1080p30` preset) with WebCodecs and run the approved ball detector through onnxruntime-web, on a Fairphone 4 class phone and a laptop, with WebGPU and with the WebAssembly fallback. Report ms per frame and the estimated time for a 10-minute video after serve detection. If a phone can't finish in reasonable time, tell the owner before milestone 3 (section 9).
+   - **Core physics port:** port `reference/serve_sim.py` into `ServeLab.Core`, pass all 7 `reference/reference_vectors.json` cases, and time one full serve simulation and one window bisection in AOT-compiled C# (full physics fit timed in milestone 3).
+   - **Serve Lab:** port `reference/serve_lab.html` into `ServeLab.Shared` hosted in `ServeLab.Web` backed by `ServeLab.Core`, verified against `reference/serve_lab.html` via `ServeLab.E2E`.
+2. **Validation runner integration:** wire the test-only FFmpeg `IVideoSource` and native ONNX Runtime runners into `ServeLab.Validation` across both video sets and all 7 production-format presets (harness, neutral IDs, converter, and scorers already built in milestone 1).
 3. **Video analysis pipeline:**
    - probe/decode;
    - serve detection and cutting, plus the serve review timeline in the web UI;
@@ -393,10 +396,10 @@ Add about ±200–300 rpm of model uncertainty to spin unless the lift coefficie
    - pretrained ball detector (ONNX, onnxruntime-web);
    - pose;
    - audio gating;
-   - the fit.
+   - the fit (and AOT timing of one full physics fit).
 
    Run the full-video detection test first, as soon as detection produces serve windows. Run the serve clips, then the full videos end-to-end, as soon as the pipeline produces speeds and bounce points. Use the results to identify where tracking or the fit needs improvement.
-4. **Web video flow,** results, session stats, quality score, privacy basics; browser end-to-end tests (section 5) on both sets and all presets.
+4. **Web video flow,** results, session stats, quality score, privacy basics; extend `ServeLab.E2E` (Playwright, created in milestone 1) to run both video sets and all presets end-to-end in the browser.
 ### Future wishlist (only after the web version is validated)
 
 Validated = milestone 4 done and the section 5 targets met on both video sets and all presets, including the owner's phone runs.
