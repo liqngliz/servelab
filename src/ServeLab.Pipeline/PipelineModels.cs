@@ -1,3 +1,4 @@
+using ServeLab.Core.Calibration;
 using ServeLab.Core.Detection;
 
 namespace ServeLab.Pipeline;
@@ -68,7 +69,13 @@ public sealed record BallDetection(
 public sealed record CourtCalibration(
     int FrameIndex,
     double ReprojectionResidualPx,
-    bool IsValid);
+    bool IsValid,
+    CameraModel? Camera = null,
+    double? NetResidualPx = null,
+    int DetectedGroundLines = 0,
+    int NetInlierCount = 0,
+    bool UsedFastTracking = false,
+    string? Diagnostic = null);
 
 public sealed record PoseDetection(
     int FrameIndex,
