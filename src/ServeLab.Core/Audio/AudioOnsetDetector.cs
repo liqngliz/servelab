@@ -29,35 +29,14 @@ public static class AudioOnsetDetector
         if (frameCount < sampleRateHz / 20)
             return [];
 
-        // Downmix to mono and band-pass filter (cascaded 2nd-order HP + LP biquads).
-        var hp = Biquad.HighPass(sampleRateHz, lowCutHz, 0.70710678);
-        var lp = Biquad.LowPass(sampleRateHz, Math.Min(highCutHz, sampleRateHz * 0.45), 0.70710678);
-
         var hopSamples = Math.Max(1, (int)Math.Round(sampleRateHz * 0.010));   // 10 ms hop
         var winSamples = Math.Max(hopSamples, (int)Math.Round(sampleRateHz * 0.020)); // 20 ms window
 
-        var filtered = new float[frameCount];
-        var invCh = 1.0f / channels;
-        for (var i = 0; i < frameCount; i++)
-        {
-            float mono;
-            if (channels == 1)
-            {
-                mono = samples[i];
-            }
-            else
-            {
-                var sum = 0.0f;
-                var baseIdx = i * channels;
-                for (var c = 0; c < channels; c++)
-                    sum += samples[baseIdx + c];
-                mono = sum * invCh;
-            }
+        var filtered = ApplyBandPassMono(samples, sampleRateHz, channels, lowCutHz, highCutHz);
+        if (filtered.Length < winSamples)
+            return [];
 
-            filtered[i] = lp.Process(hp.Process(mono));
-        }
-
-        var numHops = (frameCount - winSamples) / hopSamples + 1;
+        var numHops = (filtered.Length - winSamples) / hopSamples + 1;
         if (numHops < 5)
             return [];
 
@@ -143,6 +122,44 @@ public static class AudioOnsetDetector
 
         kept.Sort((a, b) => a.TimestampSeconds.CompareTo(b.TimestampSeconds));
         return kept;
+    }
+
+    public static float[] ApplyBandPassMono(
+        ReadOnlySpan<float> samples,
+        int sampleRateHz,
+        int channels,
+        double lowCutHz,
+        double highCutHz)
+    {
+        var frameCount = samples.Length / Math.Max(1, channels);
+        if (frameCount <= 0 || sampleRateHz <= 0)
+            return [];
+
+        var hp = Biquad.HighPass(sampleRateHz, lowCutHz, 0.70710678);
+        var lp = Biquad.LowPass(sampleRateHz, Math.Min(highCutHz, sampleRateHz * 0.45), 0.70710678);
+
+        var filtered = new float[frameCount];
+        var invCh = 1.0f / channels;
+        for (var i = 0; i < frameCount; i++)
+        {
+            float mono;
+            if (channels == 1)
+            {
+                mono = samples[i];
+            }
+            else
+            {
+                var sum = 0.0f;
+                var baseIdx = i * channels;
+                for (var c = 0; c < channels; c++)
+                    sum += samples[baseIdx + c];
+                mono = sum * invCh;
+            }
+
+            filtered[i] = lp.Process(hp.Process(mono));
+        }
+
+        return filtered;
     }
 
     public static AudioOnset? FindSingleClearOnsetInBracket(

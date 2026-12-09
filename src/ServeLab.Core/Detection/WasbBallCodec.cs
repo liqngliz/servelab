@@ -11,7 +11,8 @@ public readonly record struct HeatmapCandidate(
     double Y,
     double PeakProbability,
     double ScoreSum,
-    int AreaPixels);
+    int AreaPixels,
+    double? StreakAngleRad = null);
 
 /// <summary>
 /// Pure C# preprocessing, overlay masking, and connected-component heatmap decoding for WASB-SBDT
@@ -53,14 +54,15 @@ public static class WasbBallCodec
         int srcWidth,
         int srcHeight,
         Span<float> destination,
-        IReadOnlyList<NormalizedRect>? overlayMasks = null)
+        IReadOnlyList<NormalizedRect>? overlayMasks = null,
+        NormalizedRect? cropRegion = null)
     {
         if (destination.Length < InputTensorLength)
             throw new ArgumentException($"Destination tensor must have at least {InputTensorLength} floats.", nameof(destination));
 
-        FillSingleFrame(rgba0, srcWidth, srcHeight, destination.Slice(0, 3 * PlaneSize), overlayMasks);
-        FillSingleFrame(rgba1, srcWidth, srcHeight, destination.Slice(3 * PlaneSize, 3 * PlaneSize), overlayMasks);
-        FillSingleFrame(rgba2, srcWidth, srcHeight, destination.Slice(6 * PlaneSize, 3 * PlaneSize), overlayMasks);
+        FillSingleFrame(rgba0, srcWidth, srcHeight, destination.Slice(0, 3 * PlaneSize), overlayMasks, cropRegion);
+        FillSingleFrame(rgba1, srcWidth, srcHeight, destination.Slice(3 * PlaneSize, 3 * PlaneSize), overlayMasks, cropRegion);
+        FillSingleFrame(rgba2, srcWidth, srcHeight, destination.Slice(6 * PlaneSize, 3 * PlaneSize), overlayMasks, cropRegion);
     }
 
     public static void FillSingleFrame(
@@ -68,19 +70,15 @@ public static class WasbBallCodec
         int srcWidth,
         int srcHeight,
         Span<float> dst3Ch,
-        IReadOnlyList<NormalizedRect>? overlayMasks = null)
+        IReadOnlyList<NormalizedRect>? overlayMasks = null,
+        NormalizedRect? cropRegion = null)
     {
         if (srcWidth <= 0 || srcHeight <= 0)
             throw new ArgumentOutOfRangeException(nameof(srcWidth), "Frame dimensions must be positive.");
         if (rgba.Length < srcWidth * srcHeight * 4)
             throw new ArgumentException("RGBA buffer is smaller than width * height * 4.", nameof(rgba));
 
-        var scale = (double)InputWidth / Math.Max(srcWidth, srcHeight);
-        var invScale = 1.0 / scale;
-        var halfSrcW = srcWidth * 0.5;
-        var halfSrcH = srcHeight * 0.5;
-        var halfDstW = InputWidth * 0.5;
-        var halfDstH = InputHeight * 0.5;
+        var (originX, originY, stepX, stepY) = ComputeSamplingTransform(srcWidth, srcHeight, cropRegion);
         var invSrcW = 1.0 / srcWidth;
         var invSrcH = 1.0 / srcHeight;
 
@@ -96,7 +94,7 @@ public static class WasbBallCodec
 
         for (var dy = 0; dy < InputHeight; dy++)
         {
-            var sy = halfSrcH + (dy - halfDstH) * invScale;
+            var sy = originY + dy * stepY;
             var rowBase = dy * InputWidth;
 
             if (sy < 0.0 || sy >= srcHeight)
@@ -117,7 +115,7 @@ public static class WasbBallCodec
 
             for (var dx = 0; dx < InputWidth; dx++)
             {
-                var sx = halfSrcW + (dx - halfDstW) * invScale;
+                var sx = originX + dx * stepX;
                 var idx = rowBase + dx;
 
                 if (sx < 0.0 || sx >= srcWidth)
@@ -164,17 +162,37 @@ public static class WasbBallCodec
 
     /// <summary>
     /// Extracts the highest-scoring 8-connected blob above threshold with heatmap-weighted sub-pixel centroid
-    /// (matches TracknetV2Postprocessor._detect_blob_concomp in WASB-SBDT).
+    /// and motion-blur streak orientation (matches TracknetV2Postprocessor._detect_blob_concomp in WASB-SBDT).
     /// </summary>
     public static HeatmapCandidate? ExtractBestCandidate(
         ReadOnlySpan<float> heatmap,
         int srcWidth,
         int srcHeight,
         float scoreThreshold = DefaultScoreThreshold,
-        IReadOnlyList<NormalizedRect>? overlayMasks = null)
+        IReadOnlyList<NormalizedRect>? overlayMasks = null,
+        NormalizedRect? cropRegion = null)
+    {
+        var cands = ExtractCandidates(heatmap, srcWidth, srcHeight, scoreThreshold, overlayMasks, maxCandidates: 1, cropRegion);
+        return cands.Count > 0 ? cands[0] : null;
+    }
+
+    /// <summary>
+    /// Extracts up to maxCandidates 8-connected heatmap blobs sorted by integrated score descending,
+    /// computing sub-pixel centroids and elongated motion-blur streak angles for multi-hypothesis Kalman tracking.
+    /// </summary>
+    public static IReadOnlyList<HeatmapCandidate> ExtractCandidates(
+        ReadOnlySpan<float> heatmap,
+        int srcWidth,
+        int srcHeight,
+        float scoreThreshold = DefaultScoreThreshold,
+        IReadOnlyList<NormalizedRect>? overlayMasks = null,
+        int maxCandidates = 4,
+        NormalizedRect? cropRegion = null)
     {
         if (heatmap.Length < PlaneSize)
             throw new ArgumentException($"Heatmap must contain at least {PlaneSize} floats.", nameof(heatmap));
+        if (maxCandidates <= 0)
+            return [];
 
         var maxVal = 0.0f;
         for (var i = 0; i < PlaneSize; i++)
@@ -184,19 +202,13 @@ public static class WasbBallCodec
         }
 
         if (maxVal <= scoreThreshold)
-            return null;
+            return [];
 
         var visited = new bool[PlaneSize];
         var queue = new int[256];
-        var scale = (double)InputWidth / Math.Max(srcWidth, srcHeight);
-        var invScale = 1.0 / scale;
-        var halfSrcW = srcWidth * 0.5;
-        var halfSrcH = srcHeight * 0.5;
-        var halfDstW = InputWidth * 0.5;
-        var halfDstH = InputHeight * 0.5;
+        var (originX, originY, stepX, stepY) = ComputeSamplingTransform(srcWidth, srcHeight, cropRegion);
         var hasMasks = overlayMasks is { Count: > 0 };
-
-        HeatmapCandidate? best = null;
+        var results = new List<HeatmapCandidate>();
 
         for (var start = 0; start < PlaneSize; start++)
         {
@@ -208,10 +220,7 @@ public static class WasbBallCodec
             visited[start] = true;
             queue[tail++] = start;
 
-            var sumW = 0.0;
-            var sumX = 0.0;
-            var sumY = 0.0;
-            var peak = 0.0;
+            double sumW = 0, sumX = 0, sumY = 0, sumXX = 0, sumXY = 0, sumYY = 0, peak = 0;
             var area = 0;
 
             while (head < tail)
@@ -224,6 +233,9 @@ public static class WasbBallCodec
                 sumW += w;
                 sumX += cx * w;
                 sumY += cy * w;
+                sumXX += cx * cx * w;
+                sumXY += cx * cy * w;
+                sumYY += cy * cy * w;
                 if (w > peak) peak = w;
                 area++;
 
@@ -253,17 +265,59 @@ public static class WasbBallCodec
 
             var hmX = sumX / sumW;
             var hmY = sumY / sumW;
-            var origX = halfSrcW + (hmX - halfDstW) * invScale;
-            var origY = halfSrcH + (hmY - halfDstH) * invScale;
+            var origX = originX + hmX * stepX;
+            var origY = originY + hmY * stepY;
 
+            if (origX < 0.0 || origX > srcWidth || origY < 0.0 || origY > srcHeight)
+                continue;
             if (hasMasks && IsMasked(origX / srcWidth, origY / srcHeight, overlayMasks!))
                 continue;
 
-            if (best is null || sumW > best.Value.ScoreSum)
-                best = new HeatmapCandidate(origX, origY, peak, sumW, area);
+            // Motion-blur streak direction from weighted 2nd central moments when blob is clearly elongated.
+            double? streakAngleRad = null;
+            if (area >= 6)
+            {
+                var cxx = Math.Max(0.0, (sumXX / sumW - hmX * hmX)) * stepX * stepX;
+                var cxy = (sumXY / sumW - hmX * hmY) * stepX * stepY;
+                var cyy = Math.Max(0.0, (sumYY / sumW - hmY * hmY)) * stepY * stepY;
+                var tr = cxx + cyy;
+                var disc = Math.Sqrt(Math.Max(0.0, (cxx - cyy) * (cxx - cyy) + 4.0 * cxy * cxy));
+                var lam1 = 0.5 * (tr + disc);
+                var lam2 = 0.5 * (tr - disc);
+                if (lam1 >= 2.0 && (lam2 < 1e-4 || lam1 / lam2 >= 2.2))
+                    streakAngleRad = 0.5 * Math.Atan2(2.0 * cxy, cxx - cyy);
+            }
+
+            results.Add(new HeatmapCandidate(origX, origY, peak, sumW, area, streakAngleRad));
         }
 
-        return best;
+        results.Sort((a, b) => b.ScoreSum.CompareTo(a.ScoreSum));
+        if (results.Count > maxCandidates)
+            results.RemoveRange(maxCandidates, results.Count - maxCandidates);
+        return results;
+    }
+
+    private static (double OriginX, double OriginY, double StepX, double StepY) ComputeSamplingTransform(
+        int srcWidth,
+        int srcHeight,
+        NormalizedRect? cropRegion)
+    {
+        if (cropRegion is { Width: > 1e-4, Height: > 1e-4 } crop)
+        {
+            var cropW = crop.Width * srcWidth;
+            var cropH = crop.Height * srcHeight;
+            var scale = Math.Min(InputWidth / cropW, InputHeight / cropH);
+            var invScale = 1.0 / scale;
+            var centerX = (crop.X + crop.Width * 0.5) * srcWidth;
+            var centerY = (crop.Y + crop.Height * 0.5) * srcHeight;
+            return (centerX - InputWidth * 0.5 * invScale, centerY - InputHeight * 0.5 * invScale, invScale, invScale);
+        }
+        else
+        {
+            var scale = (double)InputWidth / Math.Max(srcWidth, srcHeight);
+            var invScale = 1.0 / scale;
+            return (srcWidth * 0.5 - InputWidth * 0.5 * invScale, srcHeight * 0.5 - InputHeight * 0.5 * invScale, invScale, invScale);
+        }
     }
 
     private static bool IsMasked(double nx, double ny, IReadOnlyList<NormalizedRect> masks)

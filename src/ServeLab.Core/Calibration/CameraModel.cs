@@ -130,9 +130,9 @@ public sealed record CameraModel(
         TryProject(worldPoint) ?? new PixelPoint(double.NaN, double.NaN);
 
     /// <summary>
-    /// Intersects the camera ray through pixel (u, v) with horizontal plane Z = zPlaneMeters.
+    /// Unit ray direction in world coordinates through pixel (u, v), inverting radial distortion k1 if non-zero.
     /// </summary>
-    public Vec3? UnprojectToPlaneZ(double u, double v, double zPlaneMeters = 0.0)
+    public Vec3 PixelRayWorld(double u, double v)
     {
         var xd = (u - PrincipalX) / FocalLengthPx;
         var yd = (v - PrincipalY) / FocalLengthPx;
@@ -141,7 +141,7 @@ public sealed record CameraModel(
 
         if (RadialK1 != 0.0)
         {
-            // Invert x_d = x_n * (1 + k1 * r^2) via 4 fixed-point / Newton steps.
+            // Invert x_d = x_n * (1 + k1 * r^2) via 4 fixed-point steps.
             for (var iter = 0; iter < 4; iter++)
             {
                 var r2 = xn * xn + yn * yn;
@@ -152,11 +152,35 @@ public sealed record CameraModel(
             }
         }
 
-        var rayWorld = (Right * xn + Down * yn + Forward).Normalized();
+        return (Right * xn + Down * yn + Forward).Normalized();
+    }
+
+    /// <summary>
+    /// Intersects the camera ray through pixel (u, v) with horizontal plane Z = zPlaneMeters.
+    /// </summary>
+    public Vec3? UnprojectToPlaneZ(double u, double v, double zPlaneMeters = 0.0)
+    {
+        var rayWorld = PixelRayWorld(u, v);
         if (Math.Abs(rayWorld.Z) < 1e-7)
             return null;
 
         var s = (zPlaneMeters - Position.Z) / rayWorld.Z;
+        if (s <= 0.0)
+            return null;
+
+        return Position + rayWorld * s;
+    }
+
+    /// <summary>
+    /// Intersects the camera ray through pixel (u, v) with vertical plane X = xPlaneMeters.
+    /// </summary>
+    public Vec3? UnprojectToPlaneX(double u, double v, double xPlaneMeters)
+    {
+        var rayWorld = PixelRayWorld(u, v);
+        if (Math.Abs(rayWorld.X) < 1e-7)
+            return null;
+
+        var s = (xPlaneMeters - Position.X) / rayWorld.X;
         if (s <= 0.0)
             return null;
 

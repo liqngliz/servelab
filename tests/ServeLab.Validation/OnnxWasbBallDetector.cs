@@ -68,8 +68,62 @@ public sealed class OnnxWasbBallDetector : IBallDetector, IDisposable
         IReadOnlyList<VideoFrame> frames,
         CancellationToken cancellationToken = default)
     {
+        return Task.FromResult<IReadOnlyList<BallDetection>>(
+            RunSequence(frames, maxCandidatesPerFrame: 1, scoreThreshold: _scoreThreshold, cropRegion: null, cancellationToken));
+    }
+
+    public Task<IReadOnlyList<BallDetection>> DetectBallCandidatesAsync(
+        IReadOnlyList<VideoFrame> frames,
+        int maxCandidatesPerFrame = 3,
+        float? scoreThreshold = null,
+        CancellationToken cancellationToken = default)
+    {
+        var thresh = scoreThreshold ?? _scoreThreshold;
+        if (frames.Count < 6 || !IsHighFpsSequence(frames))
+            return Task.FromResult<IReadOnlyList<BallDetection>>(
+                RunSequence(frames, maxCandidatesPerFrame, thresh, cropRegion: null, cancellationToken));
+
+        // On 50-60+ fps video (e.g. 59 fps practice), interleave even and odd frames so WASB-SBDT
+        // sees its 30 fps training motion scale while returning detections for every single frame.
+        var evenFrames = new List<VideoFrame>((frames.Count + 1) / 2);
+        var oddFrames = new List<VideoFrame>(frames.Count / 2);
+        for (var i = 0; i < frames.Count; i++)
+        {
+            if ((i & 1) == 0) evenFrames.Add(frames[i]);
+            else oddFrames.Add(frames[i]);
+        }
+
+        var merged = RunSequence(evenFrames, maxCandidatesPerFrame, thresh, cropRegion: null, cancellationToken);
+        merged.AddRange(RunSequence(oddFrames, maxCandidatesPerFrame, thresh, cropRegion: null, cancellationToken));
+        merged.Sort((a, b) =>
+        {
+            var c = a.FrameIndex.CompareTo(b.FrameIndex);
+            return c != 0 ? c : b.Confidence.CompareTo(a.Confidence);
+        });
+        return Task.FromResult<IReadOnlyList<BallDetection>>(merged);
+    }
+
+    public Task<IReadOnlyList<BallDetection>> DetectBallInCropAsync(
+        IReadOnlyList<VideoFrame> frames,
+        NormalizedRect cropRegion,
+        int maxCandidatesPerFrame = 2,
+        float? scoreThreshold = null,
+        CancellationToken cancellationToken = default)
+    {
+        var thresh = scoreThreshold ?? Math.Min(_scoreThreshold, 0.35f);
+        return Task.FromResult<IReadOnlyList<BallDetection>>(
+            RunSequence(frames, maxCandidatesPerFrame, thresh, cropRegion, cancellationToken));
+    }
+
+    private List<BallDetection> RunSequence(
+        IReadOnlyList<VideoFrame> frames,
+        int maxCandidatesPerFrame,
+        float scoreThreshold,
+        NormalizedRect? cropRegion,
+        CancellationToken cancellationToken)
+    {
         if (frames.Count == 0)
-            return Task.FromResult<IReadOnlyList<BallDetection>>([]);
+            return [];
 
         var detections = new List<BallDetection>();
         var inputBuffer = new float[WasbBallCodec.InputTensorLength];
@@ -107,10 +161,24 @@ public sealed class OnnxWasbBallDetector : IBallDetector, IDisposable
                 emitToSlotExclusive = frames.Count;
             }
 
-            RunTriple(f0, f1, f2, emitFromSlot, emitToSlotExclusive, inputBuffer, detections);
+            RunTriple(f0, f1, f2, emitFromSlot, emitToSlotExclusive, inputBuffer, detections, maxCandidatesPerFrame, scoreThreshold, cropRegion);
         }
 
-        return Task.FromResult<IReadOnlyList<BallDetection>>(detections);
+        return detections;
+    }
+
+    private static bool IsHighFpsSequence(IReadOnlyList<VideoFrame> frames)
+    {
+        var dts = new List<double>(Math.Min(frames.Count - 1, 20));
+        var limit = Math.Min(frames.Count, 21);
+        for (var i = 1; i < limit; i++)
+        {
+            var dt = frames[i].TimestampSeconds - frames[i - 1].TimestampSeconds;
+            if (dt > 0.001) dts.Add(dt);
+        }
+        if (dts.Count == 0) return false;
+        dts.Sort();
+        return dts[dts.Count / 2] < 0.022; // > ~45 fps
     }
 
     /// <summary>
@@ -180,8 +248,12 @@ public sealed class OnnxWasbBallDetector : IBallDetector, IDisposable
         int emitFromSlot,
         int emitToSlotExclusive,
         float[] inputBuffer,
-        List<BallDetection> output)
+        List<BallDetection> output,
+        int maxCandidatesPerFrame = 1,
+        float? scoreThreshold = null,
+        NormalizedRect? cropRegion = null)
     {
+        var thresh = scoreThreshold ?? _scoreThreshold;
         WasbBallCodec.FillInputTensor(
             f0.RgbaPixels.Span,
             f1.RgbaPixels.Span,
@@ -189,7 +261,8 @@ public sealed class OnnxWasbBallDetector : IBallDetector, IDisposable
             f0.Width,
             f0.Height,
             inputBuffer,
-            _overlayMasks);
+            _overlayMasks,
+            cropRegion);
 
         var tensor = new DenseTensor<float>(inputBuffer, [1, WasbBallCodec.ChannelsPerPass, WasbBallCodec.InputHeight, WasbBallCodec.InputWidth]);
         using var results = _session.Run([NamedOnnxValue.CreateFromTensor(_inputName, tensor)]);
@@ -204,15 +277,16 @@ public sealed class OnnxWasbBallDetector : IBallDetector, IDisposable
             var frame = slotFrames[slot];
 
             var hm = span.Slice(slot * WasbBallCodec.PlaneSize, WasbBallCodec.PlaneSize);
-            var cand = WasbBallCodec.ExtractBestCandidate(hm, frame.Width, frame.Height, _scoreThreshold, _overlayMasks);
-            if (cand is { } c)
+            var cands = WasbBallCodec.ExtractCandidates(hm, frame.Width, frame.Height, thresh, _overlayMasks, maxCandidatesPerFrame, cropRegion);
+            foreach (var c in cands)
             {
                 output.Add(new BallDetection(
                     FrameIndex: frame.Index,
                     TimestampSeconds: frame.TimestampSeconds,
                     X: c.X,
                     Y: c.Y,
-                    Confidence: c.PeakProbability));
+                    Confidence: c.PeakProbability,
+                    StreakAngleRad: c.StreakAngleRad));
             }
         }
     }
