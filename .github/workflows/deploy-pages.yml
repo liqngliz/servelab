@@ -1,4 +1,4 @@
-# Publishes the AOT Release build of ServeLab.Web to GitHub Pages (https://liqngliz.github.io/Source/).
+# Publishes the AOT Release build of ServeLab.Web to GitHub Pages (https://liqngliz.github.io/servelab/).
 # Model files are not in Git: they come from the assets of release "models-v1" in this repository
 # (wasb_tennis.onnx, movenet_multipose_lightning.onnx). The published site is public.
 name: Deploy to GitHub Pages
