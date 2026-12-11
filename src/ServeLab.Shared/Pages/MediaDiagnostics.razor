@@ -1,0 +1,98 @@
+@page "/diagnostics/media"
+@using System.Diagnostics
+@using System.Text.Json
+@using ServeLab.Core.Audio
+@inject IMediaFileOpener Opener
+
+<PageTitle>Media check - @ServeLabInfo.ProductName</PageTitle>
+
+<section class="sl-speedtest">
+    <h1>Media check</h1>
+    <p class="sl-mute">Decodes the picked video on this device and lists frame times and audio onsets. Nothing is uploaded.</p>
+
+    <div class="sl-card sl-form">
+        <input id="media-file" type="file" accept="video/mp4,video/quicktime,.mp4,.mov" data-testid="media-file" />
+        <button class="sl-btn" disabled="@_busy" @onclick="RunAsync" data-testid="btn-media-run">Check video</button>
+    </div>
+
+    <p data-testid="media-status">@_status</p>
+
+    @if (_report is not null)
+    {
+        <pre class="sl-card" data-testid="media-report">@_report</pre>
+    }
+</section>
+
+@code {
+    private bool _busy;
+    private string _status = "Pick a video.";
+    private string? _report;
+
+    private async Task RunAsync()
+    {
+        _busy = true;
+        _report = null;
+        _status = "Reading...";
+        StateHasChanged();
+        try
+        {
+            var sw = Stopwatch.StartNew();
+            await using var session = await Opener.OpenAsync("media-file", new MediaReadOptions(MaxPixelWidth: 32, FramesPerBatch: 64));
+            var info = session.Info;
+            if (!info.Supported)
+            {
+                _report = JsonSerializer.Serialize(new { info });
+                _status = "Done: unsupported.";
+                return;
+            }
+
+            var native = new List<double>();
+            var displaySize = (W: 0, H: 0);
+            string? firstFrame = null;
+            await foreach (var f in session.ReadFramesAsync())
+            {
+                native.Add(f.TimestampSeconds);
+                displaySize = (f.Width, f.Height);
+                firstFrame ??= Convert.ToBase64String(f.RgbaPixels.Span);
+            }
+            var nativeMs = sw.ElapsedMilliseconds;
+
+            var fps5 = new List<double>();
+            await foreach (var f in session.ReadFramesAsync(targetFps: 5))
+                fps5.Add(f.TimestampSeconds);
+
+            var range = new List<double>();
+            await foreach (var f in session.ReadFramesAsync(1.0, 2.0))
+                range.Add(f.TimestampSeconds);
+
+            var audio = await session.ReadAudioAsync();
+            var onsets = audio is null
+                ? []
+                : AudioOnsetDetector.DetectOnsets(audio.Samples, audio.SampleRateHz, audio.Channels).Select(o => o.TimestampSeconds).ToArray();
+
+            _report = JsonSerializer.Serialize(new
+            {
+                info,
+                downscaledFrame = new { width = displaySize.W, height = displaySize.H, firstFrameRgbaBase64 = firstFrame },
+                nativeTimestamps = native,
+                fps5Timestamps = fps5,
+                range1To2Timestamps = range,
+                audioSampleRateHz = audio?.SampleRateHz ?? 0,
+                audioSamples = audio?.Samples.Length ?? 0,
+                audioOnsets = onsets,
+                nativeReadMs = nativeMs,
+                totalMs = sw.ElapsedMilliseconds
+            });
+            _status = "Done.";
+        }
+        catch (Exception ex)
+        {
+            _report = JsonSerializer.Serialize(new { error = ex.Message });
+            _status = "Done: error.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

@@ -1,0 +1,90 @@
+// Main-thread side of the media worker. Coarse calls only (one batch of frames, one audio track).
+const sessions = new Map();
+let nextSessionId = 1;
+
+function call(session, op, payload = {}) {
+    const id = session.nextMsg++;
+    return new Promise((resolve, reject) => {
+        session.pending.set(id, { resolve, reject });
+        session.worker.postMessage({ id, op, ...payload });
+    });
+}
+
+export async function openFile(inputId) {
+    const el = document.getElementById(inputId);
+    const file = el?.files?.[0];
+    if (!file) return { sessionId: 0, info: { supported: false, error: 'Pick a video file first.' } };
+
+    const worker = new Worker(new URL('./mediaWorker.js', import.meta.url), { type: 'module' });
+    const session = { worker, pending: new Map(), nextMsg: 1, fileName: file.name };
+    worker.onmessage = (e) => {
+        const p = session.pending.get(e.data.id);
+        if (!p) return;
+        session.pending.delete(e.data.id);
+        if (e.data.ok) p.resolve(e.data.result);
+        else p.reject(new Error(e.data.error));
+    };
+    worker.onerror = (err) => {
+        for (const p of session.pending.values()) p.reject(new Error(err.message || 'Media worker failed.'));
+        session.pending.clear();
+    };
+
+    const sessionId = nextSessionId++;
+    sessions.set(sessionId, session);
+    const info = await call(session, 'open', { file });
+    info.fileName = file.name;
+    info.fileSizeBytes = file.size;
+    return { sessionId, info };
+}
+
+export function beginRead(sessionId, start, end, targetFps, maxWidth) {
+    return call(sessions.get(sessionId), 'beginRead', { start, end, targetFps, maxWidth });
+}
+
+// Returns frame metadata; the pixels of the batch are kept for takePixels (top-level byte[] interop).
+export async function nextBatch(sessionId, readId, maxFrames) {
+    const session = sessions.get(sessionId);
+    const batch = await call(session, 'nextBatch', { readId, maxFrames });
+    session.lastPixels = batch.pixels;
+    return { frames: batch.frames, done: batch.done };
+}
+
+export function takePixels(sessionId) {
+    const session = sessions.get(sessionId);
+    const px = session.lastPixels ?? new Uint8Array(0);
+    session.lastPixels = null;
+    return px;
+}
+
+export function endRead(sessionId, readId) {
+    return call(sessions.get(sessionId), 'endRead', { readId });
+}
+
+// Mono float32 PCM at targetRate, as raw little-endian bytes (avoids per-sample JSON).
+export async function readAudio(sessionId, targetRate) {
+    const session = sessions.get(sessionId);
+    const decoded = await call(session, 'decodeAudio');
+    if (!decoded || decoded.pcm.length === 0) return new Uint8Array(0);
+
+    let pcm = decoded.pcm;
+    if (decoded.sampleRate !== targetRate) {
+        const frames = Math.max(1, Math.round((pcm.length * targetRate) / decoded.sampleRate));
+        const ctx = new OfflineAudioContext(1, frames, targetRate);
+        const buf = ctx.createBuffer(1, pcm.length, decoded.sampleRate);
+        buf.copyToChannel(pcm, 0);
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        src.connect(ctx.destination);
+        src.start();
+        const rendered = await ctx.startRendering();
+        pcm = rendered.getChannelData(0);
+    }
+    return new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+}
+
+export function closeSession(sessionId) {
+    const session = sessions.get(sessionId);
+    if (!session) return;
+    session.worker.terminate();
+    sessions.delete(sessionId);
+}

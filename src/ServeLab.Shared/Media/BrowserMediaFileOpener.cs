@@ -1,0 +1,142 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using Microsoft.JSInterop;
+using ServeLab.Pipeline;
+
+namespace ServeLab.Shared.Media;
+
+/// <summary>
+/// Browser media: demux and decode in a Web Worker (mp4box.js + WebCodecs), audio via WebCodecs AudioDecoder
+/// resampled to mono float PCM. Frames reach .NET in batches, downscaled to MediaReadOptions.MaxPixelWidth.
+/// </summary>
+public sealed class BrowserMediaFileOpener(IJSRuntime js) : IMediaFileOpener
+{
+    private IJSObjectReference? _module;
+
+    public async Task<IMediaFileSession> OpenAsync(
+        string fileInputElementId, MediaReadOptions options, CancellationToken cancellationToken = default)
+    {
+        _module ??= await js.InvokeAsync<IJSObjectReference>("import", cancellationToken, "./js/mediaInterop.js");
+        var opened = await _module.InvokeAsync<OpenResult>("openFile", cancellationToken, fileInputElementId);
+        var i = opened.Info;
+        var info = new MediaFileInfo(
+            FileName: i.FileName ?? string.Empty,
+            FileSizeBytes: i.FileSizeBytes,
+            Supported: i.Supported,
+            Error: i.Error,
+            Codec: i.Codec ?? string.Empty,
+            Width: i.Width,
+            Height: i.Height,
+            DisplayWidth: i.DisplayWidth,
+            DisplayHeight: i.DisplayHeight,
+            RotationDegrees: i.RotationDegrees,
+            FrameCount: i.FrameCount,
+            NominalFps: i.NominalFps,
+            DurationSeconds: i.DurationSeconds,
+            AudioSampleRateHz: i.AudioSampleRateHz,
+            AudioChannels: i.AudioChannels,
+            AudioCodec: i.AudioCodec);
+        return new BrowserMediaFileSession(_module, opened.SessionId, info, options);
+    }
+
+    private sealed record OpenResult(int SessionId, JsInfo Info);
+
+    private sealed record JsInfo(
+        bool Supported, string? Error, string? Codec, int Width, int Height, int DisplayWidth, int DisplayHeight,
+        int RotationDegrees, int FrameCount, double NominalFps, double DurationSeconds, int AudioSampleRateHz,
+        int AudioChannels, string? AudioCodec, string? FileName, long FileSizeBytes);
+}
+
+internal sealed class BrowserMediaFileSession(
+    IJSObjectReference module, int sessionId, MediaFileInfo info, MediaReadOptions options) : IMediaFileSession
+{
+    public MediaFileInfo Info { get; } = info;
+
+    public Task<VideoMetadata> ProbeAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(new VideoMetadata(
+            MediaId: Info.FileName,
+            Width: Info.Width,
+            Height: Info.Height,
+            NominalFps: Info.NominalFps,
+            DurationSeconds: Info.DurationSeconds,
+            VideoCodec: CodecName(Info.Codec),
+            RotationDegrees: Info.RotationDegrees,
+            AudioSampleRateHz: Info.AudioSampleRateHz,
+            AudioChannels: Info.AudioChannels,
+            IsCodecSupported: Info.Supported));
+
+    public async IAsyncEnumerable<VideoFrame> ReadFramesAsync(
+        double? startSeconds = null,
+        double? endSeconds = null,
+        int? targetFps = null,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        if (!Info.Supported)
+            throw new NotSupportedException(Info.Error ?? $"Video codec {Info.Codec} cannot be decoded by this browser.");
+
+        var read = await module.InvokeAsync<BeginReadResult>(
+            "beginRead", cancellationToken, sessionId, startSeconds, endSeconds, targetFps, options.MaxPixelWidth);
+        var done = read.FrameCount == 0;
+        try
+        {
+            while (!done)
+            {
+                var batch = await module.InvokeAsync<BatchResult>(
+                    "nextBatch", cancellationToken, sessionId, read.ReadId, Math.Max(1, options.FramesPerBatch));
+                var pixels = await module.InvokeAsync<byte[]>("takePixels", cancellationToken, sessionId);
+                var offset = 0;
+                foreach (var f in batch.Frames)
+                {
+                    var size = f.Width * f.Height * 4;
+                    yield return new VideoFrame(f.Index, f.TimestampSeconds, f.Width, f.Height, pixels.AsMemory(offset, size));
+                    offset += size;
+                }
+
+                done = batch.Done;
+            }
+        }
+        finally
+        {
+            if (!done)
+                await module.InvokeVoidAsync("endRead", sessionId, read.ReadId);
+        }
+    }
+
+    public async Task<AudioTrack?> ReadAudioAsync(CancellationToken cancellationToken = default)
+    {
+        var bytes = await module.InvokeAsync<byte[]>("readAudio", cancellationToken, sessionId, options.AudioSampleRateHz);
+        if (bytes.Length < sizeof(float))
+            return null;
+
+        var samples = new float[bytes.Length / sizeof(float)];
+        MemoryMarshal.Cast<byte, float>(bytes.AsSpan(0, samples.Length * sizeof(float))).CopyTo(samples);
+        return new AudioTrack(options.AudioSampleRateHz, 1, samples);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            await module.InvokeVoidAsync("closeSession", sessionId);
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+    }
+
+    // ffprobe codec names, so browser and validation metadata read the same.
+    private static string CodecName(string codec) => codec switch
+    {
+        _ when codec.StartsWith("avc1", StringComparison.Ordinal) || codec.StartsWith("avc3", StringComparison.Ordinal) => "h264",
+        _ when codec.StartsWith("hvc1", StringComparison.Ordinal) || codec.StartsWith("hev1", StringComparison.Ordinal) => "hevc",
+        _ when codec.StartsWith("vp09", StringComparison.Ordinal) => "vp9",
+        _ when codec.StartsWith("av01", StringComparison.Ordinal) => "av1",
+        _ => codec
+    };
+
+    private sealed record BeginReadResult(int ReadId, int FrameCount);
+
+    private sealed record BatchFrame(int Index, double TimestampSeconds, int Width, int Height);
+
+    private sealed record BatchResult(BatchFrame[] Frames, bool Done);
+}

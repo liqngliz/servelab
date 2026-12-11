@@ -1,0 +1,36 @@
+namespace ServeLab.Pipeline;
+
+/// <summary>What the browser (or a native host) found in a picked video file before decoding it.</summary>
+public sealed record MediaFileInfo(
+    string FileName,
+    long FileSizeBytes,
+    bool Supported,
+    string? Error,
+    string Codec,
+    int Width,
+    int Height,
+    int DisplayWidth,
+    int DisplayHeight,
+    int RotationDegrees,
+    int FrameCount,
+    double NominalFps,
+    double DurationSeconds,
+    int AudioSampleRateHz,
+    int AudioChannels,
+    string? AudioCodec);
+
+/// <param name="MaxPixelWidth">Frames are downscaled to at most this display width; 0 keeps full size.</param>
+/// <param name="FramesPerBatch">Frames per interop call.</param>
+public sealed record MediaReadOptions(int MaxPixelWidth = 0, int FramesPerBatch = 16, int AudioSampleRateHz = 48000);
+
+/// <summary>An opened video file: frames (IVideoSource) and its audio track (IAudioSource), mono float PCM.</summary>
+public interface IMediaFileSession : IVideoSource, IAudioSource
+{
+    MediaFileInfo Info { get; }
+}
+
+public interface IMediaFileOpener
+{
+    /// <summary>Opens the file selected in the given file input element. Nothing leaves the device.</summary>
+    Task<IMediaFileSession> OpenAsync(string fileInputElementId, MediaReadOptions options, CancellationToken cancellationToken = default);
+}
