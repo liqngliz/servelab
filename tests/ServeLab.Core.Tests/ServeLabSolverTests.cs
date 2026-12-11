@@ -5,9 +5,9 @@ namespace ServeLab.Core.Tests;
 public sealed class ServeLabSolverTests
 {
     [Fact]
-    public void AllSixPresets_ProduceFeasibleWindowsAndValidTrajectories()
+    public void AllFourPresets_ProduceFeasibleWindowsAndValidTrajectories()
     {
-        Assert.Equal(6, ServeLabSolver.Presets.Count);
+        Assert.Equal(["Rec flat", "Rec kick", "Pro flat", "Pro kick"], ServeLabSolver.Presets.Select(p => p.Name));
 
         foreach (var preset in ServeLabSolver.Presets)
         {

@@ -9,7 +9,7 @@ namespace ServeLab.E2E;
 public sealed class ServeLabParityE2ETests(ServeLabWebFixture fixture, ITestOutputHelper output)
 {
     [Fact]
-    public async Task ServeLab_AllSixPresets_MatchReferenceServeLabHtmlAndStayOffline()
+    public async Task ServeLab_AllPresets_MatchReferenceServeLabHtmlAndStayOffline()
     {
         var refHtmlPath = Path.Combine(fixture.RepoRoot, "reference", "serve_lab.html");
         Assert.True(File.Exists(refHtmlPath), $"Missing {refHtmlPath}");
@@ -60,10 +60,14 @@ public sealed class ServeLabParityE2ETests(ServeLabWebFixture fixture, ITestOutp
             output.WriteLine("| Preset | Reference Angle | Razor Angle | Reference Window/In | Razor Window/In | Ref In% | Razor In% |");
             output.WriteLine("|---|---|---|---|---|---|---|");
 
+            // Reference preset with the same values: Rec flat = "Your flat 1st" (0), Rec kick = "Your full-brush 1st" (1),
+            // Pro flat (4), Pro kick (5).
+            int[] referenceIndex = [0, 1, 4, 5];
+            Assert.Equal(referenceIndex.Length, ServeLabSolver.Presets.Count);
             for (var i = 0; i < ServeLabSolver.Presets.Count; i++)
             {
                 var presetName = ServeLabSolver.Presets[i].Name;
-                await refPage.Locator($"#presets button[data-p='{i}']").ClickAsync();
+                await refPage.Locator($"#presets button[data-p='{referenceIndex[i]}']").ClickAsync();
                 await blazorPage.Locator($"#presets button[data-p='{i}']").ClickAsync();
 
                 var refTh = (await refPage.Locator("#rTh").InnerTextAsync()).Trim();

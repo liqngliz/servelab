@@ -59,10 +59,8 @@ public static class ServeLabSolver
 {
     public static readonly IReadOnlyList<ServeLabPreset> Presets =
     [
-        new("Your flat 1st", 2.35, 120, 0, 0),
-        new("Your full-brush 1st", 2.35, 100, 1800, 0),
-        new("Your 2nd serve", 2.35, 85, 1200, 0),
-        new("Flat from 3 m back", 2.35, 120, 0, 3),
+        new("Rec flat", 2.35, 120, 0, 0),
+        new("Rec kick", 2.35, 100, 1800, 0),
         new("Pro flat", 2.8, 200, 800, -0.5),
         new("Pro kick", 2.8, 160, 3500, -0.3)
     ];
