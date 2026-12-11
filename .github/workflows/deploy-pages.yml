@@ -1,0 +1,73 @@
+# Publishes the AOT Release build of ServeLab.Web to GitHub Pages (https://liqngliz.github.io/Source/).
+# Model files are not in Git: they come from the assets of release "models-v1" in this repository
+# (wasb_tennis.onnx, movenet_multipose_lightning.onnx). The published site is public.
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install wasm-tools workload (AOT)
+        run: dotnet workload install wasm-tools
+
+      - name: Download models
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/models"
+          gh release download models-v1 --repo "$GITHUB_REPOSITORY" --pattern "*.onnx" --dir "$RUNNER_TEMP/models"
+          test -f "$RUNNER_TEMP/models/wasb_tennis.onnx"
+          test -f "$RUNNER_TEMP/models/movenet_multipose_lightning.onnx"
+
+      - name: Publish (Release, AOT)
+        run: >
+          dotnet publish src/ServeLab.Web/ServeLab.Web.csproj -c Release -o publish
+          "-p:ServeLabModelsDir=$RUNNER_TEMP/models/"
+
+      - name: Prepare for a project site
+        run: |
+          site=publish/wwwroot
+          repo="${GITHUB_REPOSITORY#*/}"
+          sed -i "s|<base href=\"/\" />|<base href=\"/$repo/\" />|" "$site/index.html"
+          grep -q "<base href=\"/$repo/\" />" "$site/index.html"
+          rm -f "$site/index.html.br" "$site/index.html.gz"
+          cp "$site/index.html" "$site/404.html"
+          touch "$site/.nojekyll"
+          test -f "$site/models/wasb_tennis.onnx"
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: publish/wwwroot
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

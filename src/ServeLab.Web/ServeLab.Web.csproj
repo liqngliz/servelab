@@ -38,7 +38,7 @@
   <!-- Model weights stay outside Git (THIRD_PARTY.md); copied into the site when present (HANDOFF.md milestone 4, D2). -->
   <Target Name="CopyModelAssets" BeforeTargets="AssignTargetPaths;ResolveStaticWebAssetsInputs">
     <PropertyGroup>
-      <ServeLabModelsDir>$(MSBuildProjectDirectory)\..\..\..\serve-app-handoff\servelab-data\models\</ServeLabModelsDir>
+      <ServeLabModelsDir Condition="'$(ServeLabModelsDir)' == ''">$(MSBuildProjectDirectory)\..\..\..\serve-app-handoff\servelab-data\models\</ServeLabModelsDir>
     </PropertyGroup>
     <ItemGroup>
       <ModelFiles Include="$(ServeLabModelsDir)wasb_tennis.onnx" Condition="Exists('$(ServeLabModelsDir)wasb_tennis.onnx')" />

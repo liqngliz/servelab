@@ -1,0 +1,40 @@
+# Build and tests that need no data outside Git. FullDataset and validation-data tests run locally only
+# (servelab-data/ holds videos and models).
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore
+        run: dotnet restore ServeLab.sln
+
+      - name: Build
+        run: dotnet build ServeLab.sln --no-restore -c Debug
+
+      - name: Core tests
+        run: dotnet test tests/ServeLab.Core.Tests --no-build -c Debug --logger "console;verbosity=normal"
+
+      - name: Install Playwright Chromium
+        run: pwsh tests/ServeLab.E2E/bin/Debug/net10.0/playwright.ps1 install --with-deps chromium
+
+      - name: Browser smoke tests
+        run: >
+          dotnet test tests/ServeLab.E2E --no-build -c Debug
+          --filter "FullyQualifiedName~WebAppSmokeTests|FullyQualifiedName~ServeLabParityE2ETests"
+          --logger "console;verbosity=normal"
