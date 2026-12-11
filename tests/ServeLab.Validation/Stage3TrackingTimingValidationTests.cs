@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using ServeLab.Core.Calibration;
 using ServeLab.Pipeline;
@@ -6,7 +5,8 @@ using Xunit.Abstractions;
 
 namespace ServeLab.Validation;
 
-public sealed class Stage3TrackingTimingValidationTests(ITestOutputHelper output)
+[Collection(FullDatasetCollection.Name)]
+public sealed class Stage3TrackingTimingValidationTests(ITestOutputHelper output, FullDatasetFixture fixture)
 {
     [Fact]
     public async Task Stage3_ThreeGroupsAndSevenPresets_TracksBallPoseAndTimingConsistently()
@@ -101,33 +101,9 @@ public sealed class Stage3TrackingTimingValidationTests(ITestOutputHelper output
     [Trait("Category", "FullDataset")]
     public async Task Stage3_All89ServeClips_BlindTrackingPoseTimingAndBounceReport()
     {
-        var paths = ValidationPaths.Discover();
-        var index = ValidationDataset.LoadServeIndex(paths.ServeIndexCsvPath);
-        var shots = ValidationDataset.LoadShotTimes(paths.ShotTimesCsvPath);
-        var manifest = ValidationDataset.StageBlindMedia(paths, index, shots);
-
-        using var ballDetector = new OnnxWasbBallDetector(paths.WasbOnnxModelPath, intraOpThreads: 2);
-        using var poseDetector = new OnnxMoveNetPoseDetector(paths.MoveNetOnnxModelPath, intraOpThreads: 2);
-
-        var swAll = Stopwatch.StartNew();
-        var rawTrackedBag = new ConcurrentDictionary<string, TrackedServeWindow>(StringComparer.Ordinal);
-
-        // BLIND PHASE: parallel across 4 workers; pipeline sees ONLY neutral video + audio files (zero serve_index.csv access!).
-        await Parallel.ForEachAsync(
-            manifest.Clips,
-            new ParallelOptions { MaxDegreeOfParallelism = 4 },
-            async (clip, ct) =>
-            {
-                await using var video = new FfprobeVideoSource(clip.NeutralId, clip.NeutralPath);
-                await using var audioSource = new FfmpegAudioSource(clip.NeutralPath);
-                var audio = await audioSource.ReadAudioAsync(ct);
-
-                var tracker = new ServeWindowTracker(new CourtDetector(), ballDetector, poseDetector);
-                rawTrackedBag[clip.NeutralId] = await tracker.TrackServeWindowAsync(video, audio, knownServe: null, cancellationToken: ct);
-            });
-
-        var rawTracked = new Dictionary<string, TrackedServeWindow>(rawTrackedBag, StringComparer.Ordinal);
-        swAll.Stop();
+        var index = fixture.Inputs.Index;
+        var sweep = await fixture.GetClipsAsync();
+        var rawTracked = sweep.ById;
 
         // SCORING & SESSION-GROUP PHASE: apply session A/V offset per recording group (same video source), then score!
         var refinedById = new Dictionary<string, TrackedServeWindow>(rawTracked.Count, StringComparer.Ordinal);
@@ -136,14 +112,14 @@ public sealed class Stage3TrackingTimingValidationTests(ITestOutputHelper output
         foreach (var grp in index.GroupBy(r => r.RecordingGroup).OrderBy(g => g.Key, StringComparer.Ordinal))
         {
             var ids = grp.Select(r => r.NeutralId).ToList();
-            var list = ids.Select(id => rawTracked[id]).ToList();
+            var list = ids.Select(id => rawTracked[id].Tracked).ToList();
             var (avOff, refined) = ServeWindowTracker.ApplySessionTimingOffset(list);
             groupOffsets[grp.Key] = avOff;
             for (var i = 0; i < ids.Count; i++)
                 refinedById[ids[i]] = refined[i];
         }
 
-        output.WriteLine($"=== Stage 3 Blind 89-Clip Sweep ({swAll.Elapsed.TotalSeconds:F1}s total, {swAll.Elapsed.TotalMilliseconds / index.Count:F0} ms/clip) ===");
+        output.WriteLine($"=== Stage 3 Blind 89-Clip Sweep ({sweep.Elapsed.TotalSeconds:F1}s total, {sweep.Elapsed.TotalMilliseconds / index.Count:F0} ms/clip) ===");
 
         foreach (var grp in index.GroupBy(r => r.RecordingGroup).OrderBy(g => g.Key, StringComparer.Ordinal))
         {

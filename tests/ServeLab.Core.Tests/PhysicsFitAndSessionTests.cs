@@ -45,13 +45,21 @@ public sealed class PhysicsFitAndSessionTests
             PosePrior: posePrior,
             Timing: timing,
             BouncePixel: bouncePx,
-            BounceWorldHint: new Vec3(sim.XLand!.Value, sim.YLand!.Value, PhysicsConstants.Radius)));
+            BounceWorldHint: new Vec3(sim.XLand!.Value, sim.YLand!.Value, PhysicsConstants.Radius),
+            ObservedBounceBeyondNet: true));
         sw.Stop();
 
         Assert.True(fit.IsValid, "Expected valid fit.");
         Assert.True(fit.IsIn, $"Expected IN serve, got {fit.CallDetail}");
         Assert.False(fit.IsNetFault);
         Assert.InRange(Math.Abs(fit.SpeedKmh - trueSpeedKmh), 0.0, 3.5);
+        Assert.NotNull(fit.FlightAverageSpeedKmh);
+        var landing = new Vec3(sim.XLand!.Value, sim.YLand!.Value, PhysicsConstants.Radius);
+        var chordAverage = 3.6 * (landing - pos0).Length() / sim.TLand!.Value;
+        Assert.InRange(fit.FlightAverageSpeedKmh.Value, chordAverage - 5.0, Math.Min(fit.SpeedKmh, chordAverage + 5.0));
+        Assert.NotNull(fit.FlightEndSpeedKmh);
+        Assert.True(fit.FlightEndSpeedKmh.Value < fit.FlightAverageSpeedKmh.Value);
+        Assert.InRange(Math.Abs(fit.FlightEndSpeedKmh.Value - sim.VLandMs!.Value * 3.6), 0.0, 6.0);
         Assert.InRange(Math.Abs(fit.LaunchAngleDeg - trueElevDeg), 0.0, 0.5);
         Assert.InRange(Math.Abs(fit.TopspinRpm - trueTopspin), 0.0, 400.0);
         Assert.InRange(Math.Abs(fit.ContactHeightM - pos0.Z), 0.0, 0.15);
@@ -144,8 +152,40 @@ public sealed class PhysicsFitAndSessionTests
         Assert.True(fit.IsNetFault, $"Expected net fault (zNet clearance={fit.NetClearanceM:F2}m).");
         Assert.False(fit.IsIn);
         Assert.Equal("net", fit.CallDetail);
+        Assert.Null(fit.FlightAverageSpeedKmh);
+        Assert.NotNull(fit.FlightEndSpeedKmh);
+        Assert.InRange(Math.Abs(fit.FlightEndSpeedKmh.Value - sim.VNetMs!.Value * 3.6), 0.0, 6.0);
         Assert.Equal(0.0, fit.BounceFromNetM!.Value, 3);
         Assert.InRange(Math.Abs(fit.SpeedKmh - trueSpeedKmh), 0.0, 6.0);
+    }
+
+    [Fact]
+    public void ServePhysicsFitter_BallLandingShortKeepsItsFirstBounceInsteadOfReportingNetImpact()
+    {
+        var camera = CameraModel.FromLookAt(1280, 720, 1000, new Vec3(-6.0, -0.8, 1.6), new Vec3(12.0, 0.0, 0.5));
+        var contact = new Vec3(0.1, -1.0, 2.4);
+        const double contactSeconds = 1.5;
+        var (flight, postBounce, simulation, bouncePixel) = SynthesizeProjectedServe(camera, false, contact,
+            112.0, -7.0, 5.0, 800.0, 0.0, contactSeconds, 0.010, fps: 59, jitterPx: 0.0, seed: 31);
+        Assert.Null(simulation.TNet);
+        var expectedBounce = new Vec3(simulation.XLand!.Value, simulation.YLand!.Value, PhysicsConstants.Radius);
+        Assert.True(expectedBounce.X < CourtGeometry.XNet);
+        var pose = new ServerContactPrior(new Vec3(0, -1, 0), contact, contact.Z,
+            0.12, 0.25, 0.20, null, null, 0.8, 4, true);
+        var timing = new ServeTimingResult(contactSeconds, 0.006, true, null, null,
+            contactSeconds + simulation.TLand!.Value, 0.006, true, null, null,
+            simulation.TLand.Value, 0.006, 0.0, 0.0, 0.0, "accepted", "accepted");
+
+        var fit = ServePhysicsFitter.Fit(new ServeFitInput(flight, postBounce, camera, DetectedCourtEnd.Near,
+            pose, timing, BouncePixel: bouncePixel, BounceWorldHint: expectedBounce));
+
+        Assert.True(fit.IsValid);
+        Assert.False(fit.IsIn);
+        Assert.False(fit.IsNetFault);
+        Assert.Null(fit.NetClearanceM);
+        Assert.Equal("short", fit.CallDetail);
+        Assert.InRange(fit.BounceFromNetM!.Value, -0.9, -0.15);
+        Assert.InRange(Math.Abs(fit.BounceTimeSeconds!.Value - timing.BounceSeconds!.Value), 0.0, 0.02);
     }
 
     [Fact]

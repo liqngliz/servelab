@@ -11,11 +11,17 @@ public static class ValidationTargets
     public const double MinServePrecision = 0.95;
     public const double MaxMedianContactErrorSeconds = 0.10;
 
-    // Serve-clip and end-to-end measurement (HANDOFF.md section 5)
+    // Serve-clip and end-to-end measurement (HANDOFF.md section 5 + 10 Dec 2026 owner update)
     public const double SpeedAgreementToleranceKmh = 8.0;
+    public const double SpeedReleaseToleranceFraction = 0.15;
+    public const double MaxSingleServeSpeedErrorFraction = 0.30;
+    // Label audit F027 (owner decision 11 Dec 2026, one-way correction): practice reference depths read 0.45 m too deep.
+    // Scoring moves practice reference bounce depth 0.45 m toward the net and sets practice net faults to 0.00 m.
+    public const double PracticeLabelDepthBiasMeters = 0.45;
     public const double MinSpeedAgreementRate = 0.80;
     public const double MinInFaultAgreementRate = 0.90;
-    public const double MaxMedianBounceErrorMeters = 0.50;
+    // Owner decision 11 Dec 2026: 0.50 -> 0.75 m. Bounce feeds landing scatter and Serve Lab seeding, not close line calls.
+    public const double MaxMedianBounceErrorMeters = 0.75;
 
     public static IReadOnlyList<string> CheckDetectionTargets(DetectionScoreReport report)
     {
@@ -38,6 +44,20 @@ public static class ValidationTargets
             failures.Add($"In/fault agreement {report.InFaultAgreementRate:P1} < target {MinInFaultAgreementRate:P0} ({report.InFaultAgreementCount}/{report.ComparableInFaultCount})");
         if (report.ComparableBounceCount == 0 || report.MedianBounceErrorMeters is null || report.MedianBounceErrorMeters > MaxMedianBounceErrorMeters)
             failures.Add($"Median bounce error {(report.MedianBounceErrorMeters?.ToString("F3") ?? "N/A")} m > target {MaxMedianBounceErrorMeters:F2} m ({report.ComparableBounceCount} comparable)");
+        return failures;
+    }
+
+    public static IReadOnlyList<string> CheckReleaseMeasurementTargets(MeasurementScoreReport report)
+    {
+        var failures = new List<string>();
+        if (report.SpeedEligibleCount == 0 || report.SpeedWithin15PctRate < MinSpeedAgreementRate)
+            failures.Add($"Speed release (±{SpeedReleaseToleranceFraction:P0}, missing=miss) {report.SpeedWithin15PctRate:P1} < target {MinSpeedAgreementRate:P0} ({report.SpeedWithin15PctCount}/{report.SpeedEligibleCount}, missing={report.SpeedMissingCount})");
+        if (report.SpeedOver30PctCount > 0)
+            failures.Add($"Speed outlier cap (>{MaxSingleServeSpeedErrorFraction:P0}) violated on {report.SpeedOver30PctCount} serve(s)");
+        if (report.ComparableInFaultCount == 0 || report.InFaultAgreementRate < MinInFaultAgreementRate)
+            failures.Add($"In/fault agreement {report.InFaultAgreementRate:P1} < target {MinInFaultAgreementRate:P0} ({report.InFaultAgreementCount}/{report.ComparableInFaultCount})");
+        if (report.ComparableBounceCount == 0 || report.AdjustedMedianBounceErrorMeters is null || report.AdjustedMedianBounceErrorMeters > MaxMedianBounceErrorMeters)
+            failures.Add($"Adjusted median bounce error {(report.AdjustedMedianBounceErrorMeters?.ToString("F3") ?? "N/A")} m > target {MaxMedianBounceErrorMeters:F2} m (raw={(report.MedianBounceErrorMeters?.ToString("F3") ?? "N/A")} m, n={report.ComparableBounceCount})");
         return failures;
     }
 }

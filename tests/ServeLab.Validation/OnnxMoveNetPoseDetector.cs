@@ -18,6 +18,8 @@ public sealed class OnnxMoveNetPoseDetector : IPoseDetector, IDisposable
     private readonly double _minPersonScore;
     private readonly IReadOnlyList<NormalizedRect> _overlayMasks;
 
+    internal object CacheParameters { get; }
+
     public OnnxMoveNetPoseDetector(
         string onnxModelPath,
         int maxSide = MoveNetCodec.DefaultMaxSide,
@@ -28,7 +30,7 @@ public sealed class OnnxMoveNetPoseDetector : IPoseDetector, IDisposable
         if (!File.Exists(onnxModelPath))
             throw new FileNotFoundException($"ONNX pose detector weights missing: {onnxModelPath}", onnxModelPath);
 
-        var opts = new SessionOptions
+        using var opts = new SessionOptions
         {
             GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
             IntraOpNumThreads = intraOpThreads,
@@ -41,6 +43,7 @@ public sealed class OnnxMoveNetPoseDetector : IPoseDetector, IDisposable
         _maxSide = maxSide;
         _minPersonScore = minPersonScore;
         _overlayMasks = overlayMasks ?? WasbBallCodec.DefaultOverlayMasks;
+        CacheParameters = new { maxSide, minPersonScore, Masks = _overlayMasks, intraOpThreads };
     }
 
     public Task<IReadOnlyList<PoseDetection>> DetectPoseAsync(

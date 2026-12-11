@@ -29,6 +29,14 @@ public sealed class OnnxWasbBallDetector : IBallDetector, IDisposable
     private readonly float _scoreThreshold;
     private readonly IReadOnlyList<NormalizedRect> _overlayMasks;
 
+    // Enabled only while the validation fixture scores two consumers of a short, buffered clip.
+    private Dictionary<(VideoFrame First, VideoFrame Second, VideoFrame Third), float[]>? _fullFrameHeatmaps;
+
+    internal object CacheParameters { get; }
+
+    internal void SetFullFrameInferenceReuse(bool enabled) =>
+        _fullFrameHeatmaps = enabled ? new() : null;
+
     public OnnxWasbBallDetector(
         string onnxModelPath,
         float scoreThreshold = WasbBallCodec.DefaultScoreThreshold,
@@ -38,18 +46,20 @@ public sealed class OnnxWasbBallDetector : IBallDetector, IDisposable
         if (!File.Exists(onnxModelPath))
             throw new FileNotFoundException($"ONNX ball detector weights missing: {onnxModelPath}", onnxModelPath);
 
-        var opts = new SessionOptions
+        using var opts = new SessionOptions
         {
             GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
             IntraOpNumThreads = intraOpThreads,
             InterOpNumThreads = 1
         };
 
+        var coreMlEnabled = false;
         if (OperatingSystem.IsMacOS())
         {
             try
             {
                 opts.AppendExecutionProvider_CoreML(CoreMLFlags.COREML_FLAG_USE_NONE);
+                coreMlEnabled = true;
             }
             catch
             {
@@ -62,6 +72,7 @@ public sealed class OnnxWasbBallDetector : IBallDetector, IDisposable
         _outputName = _session.OutputMetadata.Keys.First();
         _scoreThreshold = scoreThreshold;
         _overlayMasks = overlayMasks ?? WasbBallCodec.DefaultOverlayMasks;
+        CacheParameters = new { scoreThreshold, Masks = _overlayMasks, intraOpThreads, coreMlEnabled };
     }
 
     public Task<IReadOnlyList<BallDetection>> DetectBallAsync(
@@ -254,6 +265,14 @@ public sealed class OnnxWasbBallDetector : IBallDetector, IDisposable
         NormalizedRect? cropRegion = null)
     {
         var thresh = scoreThreshold ?? _scoreThreshold;
+        var triplet = (f0, f1, f2);
+        var reusableHeatmaps = cropRegion is null ? _fullFrameHeatmaps : null;
+        if (reusableHeatmaps is not null && reusableHeatmaps.TryGetValue(triplet, out var heatmap))
+        {
+            ExtractDetections(heatmap, f0, f1, f2, emitFromSlot, emitToSlotExclusive, output, maxCandidatesPerFrame, thresh, cropRegion);
+            return;
+        }
+
         WasbBallCodec.FillInputTensor(
             f0.RgbaPixels.Span,
             f1.RgbaPixels.Span,
@@ -270,6 +289,23 @@ public sealed class OnnxWasbBallDetector : IBallDetector, IDisposable
 
         var dense = outTensor as DenseTensor<float> ?? outTensor.ToDenseTensor();
         var span = dense.Buffer.Span;
+        if (reusableHeatmaps is not null)
+            reusableHeatmaps.Add(triplet, span.ToArray());
+        ExtractDetections(span, f0, f1, f2, emitFromSlot, emitToSlotExclusive, output, maxCandidatesPerFrame, thresh, cropRegion);
+    }
+
+    private void ExtractDetections(
+        ReadOnlySpan<float> span,
+        VideoFrame f0,
+        VideoFrame f1,
+        VideoFrame f2,
+        int emitFromSlot,
+        int emitToSlotExclusive,
+        List<BallDetection> output,
+        int maxCandidatesPerFrame,
+        float thresh,
+        NormalizedRect? cropRegion)
+    {
         ReadOnlySpan<VideoFrame> slotFrames = [f0, f1, f2];
 
         for (var slot = emitFromSlot; slot < emitToSlotExclusive; slot++)

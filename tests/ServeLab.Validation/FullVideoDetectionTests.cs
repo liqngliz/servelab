@@ -5,7 +5,8 @@ using Xunit.Abstractions;
 
 namespace ServeLab.Validation;
 
-public sealed class FullVideoDetectionTests(ITestOutputHelper output)
+[Collection(FullDatasetCollection.Name)]
+public sealed class FullVideoDetectionTests(ITestOutputHelper output, FullDatasetFixture fixture)
 {
     [Fact]
     public async Task ServeDetector_SampleClipsAcrossAllGroups_DetectsSingleServePerClip()
@@ -56,13 +57,10 @@ public sealed class FullVideoDetectionTests(ITestOutputHelper output)
     [Trait("Category", "FullDataset")]
     public async Task ServeDetector_AllThreeFullVideos_BlindValidationAgainstShotTimesCsv()
     {
-        var paths = ValidationPaths.Discover();
-        Assert.True(File.Exists(paths.WasbOnnxModelPath), $"Missing {paths.WasbOnnxModelPath}");
-        Assert.True(File.Exists(paths.MoveNetOnnxModelPath), $"Missing {paths.MoveNetOnnxModelPath}");
-
-        var index = ValidationDataset.LoadServeIndex(paths.ServeIndexCsvPath);
-        var shotRows = ValidationDataset.LoadShotTimes(paths.ShotTimesCsvPath);
-        var manifest = ValidationDataset.StageBlindMedia(paths, index, shotRows);
+        var (paths, _, shotRows, manifest) = fixture.Inputs;
+        var ballHash = DetectorOutputCache.HashFileAsync(paths.WasbOnnxModelPath);
+        var poseHash = DetectorOutputCache.HashFileAsync(paths.MoveNetOnnxModelPath);
+        await Task.WhenAll(ballHash, poseHash);
 
         var t0 = Stopwatch.GetTimestamp();
         var detectionsByVideo = new ConcurrentDictionary<string, IReadOnlyList<DetectedServe>>(StringComparer.Ordinal);
@@ -71,14 +69,17 @@ public sealed class FullVideoDetectionTests(ITestOutputHelper output)
 
         await Parallel.ForEachAsync(
             manifest.FullVideos,
-            new ParallelOptions { MaxDegreeOfParallelism = manifest.FullVideos.Count },
+            new ParallelOptions { MaxDegreeOfParallelism = FullDatasetFixture.MaxWorkers },
             async (item, ct) =>
             {
                 // Strictly blind: pipeline sees only neutral ID and neutral file path.
                 var vt0 = Stopwatch.GetTimestamp();
                 using var pose = new OnnxMoveNetPoseDetector(paths.MoveNetOnnxModelPath, maxSide: 384, intraOpThreads: 3);
                 using var ball = new OnnxWasbBallDetector(paths.WasbOnnxModelPath, intraOpThreads: 3);
-                var detector = new ServeDetector(pose, ball);
+                var sourceHash = await DetectorOutputCache.HashFileAsync(item.NeutralPath, ct);
+                var cache = new DetectorOutputCache(paths.DetectorCacheRoot, sourceHash);
+                var detector = new ServeDetector(new CachedValidationPoseDetector(cache, pose, await poseHash),
+                    new CachedValidationBallDetector(cache, ball, await ballHash));
 
                 await using var video = new FfprobeVideoSource(item.NeutralId, item.NeutralPath);
                 await using var audio = new FfmpegAudioSource(item.NeutralPath);

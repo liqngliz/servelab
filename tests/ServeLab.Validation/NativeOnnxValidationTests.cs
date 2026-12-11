@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using ServeLab.Core.Audio;
 using ServeLab.Core.Detection;
@@ -7,7 +6,8 @@ using Xunit.Abstractions;
 
 namespace ServeLab.Validation;
 
-public sealed class NativeOnnxValidationTests(ITestOutputHelper output)
+[Collection(FullDatasetCollection.Name)]
+public sealed class NativeOnnxValidationTests(ITestOutputHelper output, FullDatasetFixture fixture)
 {
     [Fact]
     public async Task OnnxWasbRunner_MultiGroupSampleClips_DetectsBallAcrossAllRecordingGroups()
@@ -109,75 +109,34 @@ public sealed class NativeOnnxValidationTests(ITestOutputHelper output)
     [Trait("Category", "FullDataset")]
     public async Task OnnxWasbRunner_All89ServeClips_ReportsRealTrackingCoverageByGroup()
     {
-        var paths = ValidationPaths.Discover();
-        var index = ValidationDataset.LoadServeIndex(paths.ServeIndexCsvPath);
-        var shots = ValidationDataset.LoadShotTimes(paths.ShotTimesCsvPath);
-        var manifest = ValidationDataset.StageBlindMedia(paths, index, shots);
-
-        var t0 = Stopwatch.GetTimestamp();
-        var measurements = new ConcurrentDictionary<string, ServeMeasurement>(StringComparer.Ordinal);
-        var frameTotals = new ConcurrentDictionary<string, (int Frames, int Detected)>(StringComparer.Ordinal);
-
-        // 4 parallel ONNX Runtime sessions (3 intra-op threads each) saturate M4 Pro efficiently.
-        var workers = Enumerable.Range(0, 4)
-            .Select(_ => new OnnxWasbBallDetector(paths.WasbOnnxModelPath, intraOpThreads: 3))
-            .ToArray();
-        var pool = new ConcurrentBag<OnnxWasbBallDetector>(workers);
-
-        try
-        {
-            await Parallel.ForEachAsync(
-                manifest.Clips,
-                new ParallelOptions { MaxDegreeOfParallelism = workers.Length },
-                async (clip, ct) =>
-                {
-                    if (!pool.TryTake(out var detector))
-                        throw new InvalidOperationException("Detector pool exhausted.");
-                    try
-                    {
-                        await using var source = new FfprobeVideoSource(clip.NeutralId, clip.NeutralPath);
-                        var meta = await source.ProbeAsync(ct);
-                        var stream = await detector.DetectStreamAsync(source, cancellationToken: ct);
-                        frameTotals[clip.NeutralId] = (stream.TotalFrames, stream.Detections.Count);
-
-                        var serve = new DetectedServe(
-                            StartSeconds: 0,
-                            ContactSeconds: meta.DurationSeconds * 0.5,
-                            EndSeconds: meta.DurationSeconds,
-                            ServerEnd: CourtEnd.Unknown,
-                            ServeNumber: ServeNumber.Unknown,
-                            Confidence: stream.Detections.Count > 0 ? stream.Detections.Average(d => d.Confidence) : 0.0);
-
-                        measurements[clip.NeutralId] = new ServeMeasurement(
-                            Serve: serve,
-                            SpeedKmh: null,
-                            LaunchAngleDeg: null,
-                            SpinRpm: null,
-                            ContactHeightM: null,
-                            BounceFromNetM: null,
-                            BounceFromCentreM: null,
-                            Result: ServeResult.Unknown,
-                            TrackingCoverage: stream.Coverage,
-                            CalibrationResidualPx: null);
-                    }
-                    finally
-                    {
-                        pool.Add(detector);
-                    }
-                });
-        }
-        finally
-        {
-            foreach (var w in workers) w.Dispose();
-        }
-
-        var elapsedSec = Stopwatch.GetElapsedTime(t0).TotalSeconds;
+        var index = fixture.Inputs.Index;
+        var sweep = await fixture.GetClipsAsync();
+        var frameTotals = sweep.ById.ToDictionary(pair => pair.Key,
+            pair => (Frames: pair.Value.RawBall.TotalFrames, Detected: pair.Value.RawBall.Detections.Count));
+        var measurements = sweep.ById.ToDictionary(pair => pair.Key, pair => new ServeMeasurement(
+            Serve: new DetectedServe(
+                StartSeconds: 0,
+                ContactSeconds: pair.Value.Tracked.Metadata.DurationSeconds * 0.5,
+                EndSeconds: pair.Value.Tracked.Metadata.DurationSeconds,
+                ServerEnd: CourtEnd.Unknown,
+                ServeNumber: ServeNumber.Unknown,
+                Confidence: pair.Value.RawBall.Detections.Count > 0 ? pair.Value.RawBall.Detections.Average(d => d.Confidence) : 0.0),
+            SpeedKmh: null,
+            LaunchAngleDeg: null,
+            SpinRpm: null,
+            ContactHeightM: null,
+            BounceFromNetM: null,
+            BounceFromCentreM: null,
+            Result: ServeResult.Unknown,
+            TrackingCoverage: pair.Value.RawBall.Coverage,
+            CalibrationResidualPx: null));
+        var elapsedSec = sweep.Elapsed.TotalSeconds;
         var totalFrames = frameTotals.Values.Sum(v => v.Frames);
         var totalDetected = frameTotals.Values.Sum(v => v.Detected);
         var clipReport = ValidationScorer.ScoreServeMeasurements(measurements, index);
 
         output.WriteLine($"=== Milestone 2 Native ONNX WASB-SBDT Tracking Report (ref: serve_index.csv) ===");
-        output.WriteLine($"Clips: {clipReport.ProcessedCount}/89 | Frames: {totalDetected}/{totalFrames} ({(double)totalDetected / totalFrames:P1}) | Wall time: {elapsedSec:F1} s ({elapsedSec * 1000.0 / totalFrames:F1} ms/frame effective)");
+        output.WriteLine($"Clips: {clipReport.ProcessedCount}/89 | Frames: {totalDetected}/{totalFrames} ({(double)totalDetected / totalFrames:P1}) | Shared clip pass: {elapsedSec:F1} s");
         foreach (var grp in index.GroupBy(r => r.RecordingGroup).OrderBy(g => g.Key, StringComparer.Ordinal))
         {
             var gFrames = grp.Sum(r => frameTotals[r.NeutralId].Frames);

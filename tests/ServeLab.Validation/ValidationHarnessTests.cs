@@ -364,4 +364,69 @@ public sealed class ValidationHarnessTests(ITestOutputHelper output)
         Assert.False(clipReport.MeetsTargets);
         Assert.Equal(3, clipReport.TargetFailures.Count);
     }
+
+    [Fact]
+    public void AuditCorrections_AndReleaseScorer_AppliesAuditFixesAndSetChecks()
+    {
+        var paths = ValidationPaths.Discover();
+        Assert.True(File.Exists(paths.CorrectionsCsvPath), $"Missing corrections.csv at {paths.CorrectionsCsvPath}");
+
+        var rawIndex = ValidationDataset.LoadServeIndex(paths.ServeIndexCsvPath);
+        var correctedIndex = ValidationDataset.LoadServeIndexWithCorrections(paths.ServeIndexCsvPath, paths.CorrectionsCsvPath);
+        var correctedShots = ValidationDataset.LoadShotTimesWithCorrections(paths.ShotTimesCsvPath, paths.CorrectionsCsvPath);
+
+        Assert.Equal(89, correctedIndex.Count);
+        Assert.Equal(CourtEnd.Far, correctedIndex.Single(r => r.ClipId == "sv020").ServerEnd);
+        Assert.False(correctedIndex.Single(r => r.ClipId == "sv077").HasBouncePosition);
+        Assert.True(correctedIndex.Single(r => r.ClipId == "sv008").IsSpeedDoubtful);
+        // All 89 contact times moved later than raw index (Check D 89/89 negative offset).
+        Assert.All(rawIndex.Zip(correctedIndex), pair => Assert.True(pair.Second.ContactSeconds > pair.First.ContactSeconds));
+        // Two missing full-video serves added to serve_shot_times overlay (89 + 2 = 91 serves).
+        Assert.Equal(91, correctedShots.Count(r => r.IsServe));
+
+        // Verify release targets: +-15%, >30% cap, missing=miss, one-way practice depth correction, and 4 set checks.
+        var preds = correctedIndex.ToDictionary(
+            row => row.NeutralId,
+            row => new ServeMeasurement(
+                Serve: new DetectedServe(0, row.ClipRelativeContactSeconds, 2.0, row.ServerEnd, row.ServeNumber, 0.9),
+                SpeedKmh: row.SpeedKmh.HasValue ? row.SpeedKmh.Value * 1.10 : null, // +10% (passes +-15%, fails +-8 km/h!)
+                LaunchAngleDeg: -1.0,
+                SpinRpm: 1000,
+                ContactHeightM: 2.4,
+                BounceFromNetM: row.HasBouncePosition
+                    ? ValidationScorer.CorrectedReferenceDepth(row) + 0.20 // 0.20 m from the corrected reference
+                    : row.BounceFromNetM,
+                BounceFromCentreM: row.BounceFromCentreM,
+                Result: row.Result,
+                TrackingCoverage: 0.9,
+                CalibrationResidualPx: 1.5));
+
+        var okReport = ValidationScorer.ScoreServeMeasurements(preds, correctedIndex);
+        Assert.True(okReport.MeetsReleaseTargets, string.Join("; ", okReport.ReleaseTargetFailures ?? []));
+        Assert.Equal(87, okReport.SpeedEligibleCount);
+        Assert.Equal(0, okReport.SpeedMissingCount);
+        Assert.Equal(0, okReport.SpeedOver30PctCount);
+        Assert.True(okReport.AdjustedMedianBounceErrorMeters <= 0.30);
+        // A practice prediction on the raw (0.45 m too deep) label is 0.45 m off after the one-way correction.
+        var rawDepthPreds = preds.ToDictionary(p => p.Key, p =>
+        {
+            var row = correctedIndex.Single(r => r.NeutralId == p.Key);
+            return p.Value with { BounceFromNetM = row.BounceFromNetM };
+        });
+        var practiceRaw = ValidationScorer.ScoreServeMeasurements(rawDepthPreds, correctedIndex).ByRecordingGroup["practice"];
+        Assert.True(practiceRaw.AdjustedMedianBounceErrorMeters >= 0.40, $"practice one-way median {practiceRaw.AdjustedMedianBounceErrorMeters}");
+        Assert.Equal(4, okReport.SetChecks!.Count);
+        Assert.Contains(okReport.SetChecks, s => s.SetId == "S01" && s.MeasuredCount == 4); // sv051 doubtful
+        Assert.Contains(okReport.SetChecks, s => s.SetId == "S02" && s.MeasuredCount == 5);
+        Assert.Contains(okReport.SetChecks, s => s.SetId == "R08" && s.MeasuredCount == 4); // sv008 doubtful
+        Assert.Contains(okReport.SetChecks, s => s.SetId == "R12" && s.MeasuredCount == 6);
+
+        // Missing speed counts as miss, and >30% single serve fails release target.
+        preds["serve-001"] = preds["serve-001"] with { SpeedKmh = null };
+        preds["serve-002"] = preds["serve-002"] with { SpeedKmh = correctedIndex[1].SpeedKmh!.Value * 1.35 };
+        var failReport = ValidationScorer.ScoreServeMeasurements(preds, correctedIndex);
+        Assert.False(failReport.MeetsReleaseTargets);
+        Assert.Equal(1, failReport.SpeedMissingCount);
+        Assert.Equal(1, failReport.SpeedOver30PctCount);
+    }
 }

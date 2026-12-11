@@ -107,11 +107,14 @@ public sealed record ServeMeasurement(
     double? ReprojectionRmsPx = null,
     bool AudioContactAccepted = false,
     bool AudioBounceAccepted = false,
-    IReadOnlyList<Vec3>? FittedPathWorld = null);
+    IReadOnlyList<Vec3>? FittedPathWorld = null,
+    double? FlightAverageSpeedKmh = null,
+    double? FlightEndSpeedKmh = null);
 
 public sealed record VideoAnalysisResult(
     VideoMetadata Metadata,
     IReadOnlyList<DetectedServe> DetectedServes,
     IReadOnlyList<ServeMeasurement> Measurements,
     SessionStats? Session = null,
-    UploadQualityScore? Quality = null);
+    UploadQualityScore? Quality = null,
+    int SkippedNonNearServeCount = 0);

@@ -269,7 +269,7 @@ public static class ServeTimingEstimator
         var inliers = deltas.Where(d => Math.Abs(d - med) <= tol).ToArray();
         var finalMed = inliers.Length > 0 ? MedianSorted(inliers) : med;
 
-        var reliable = inliers.Length >= 3 && mad <= 0.035 && Math.Abs(finalMed) <= 0.16;
+        var reliable = inliers.Length >= 3 && mad <= 0.010 && Math.Abs(finalMed) <= 0.16;
         return new SessionAvOffsetResult(
             OffsetSeconds: reliable ? finalMed : 0.0,
             MadSeconds: mad,
@@ -326,9 +326,12 @@ public static class ServeTimingEstimator
             sessionAvOffset: sessionAvOffset,
             forbiddenTimeSeconds: null);
 
+        var audioContactSigma = hasReliableSession
+            ? Math.Max(0.005, sessionAvOffset!.MadSeconds * 0.5)
+            : 0.014;
         var finalContact = contactCheck.Accepted ? contactCheck.CorrectedSeconds : trajectory.VisualContactSeconds;
         var contactSigma = contactCheck.Accepted
-            ? (hasReliableSession ? 0.005 : 0.014)
+            ? audioContactSigma
             : contactVisSigma;
 
         // --- 2. Bounce timing (frames first, gated audio thud second) ---
@@ -345,13 +348,13 @@ public static class ServeTimingEstimator
                 && trajectory.FirstPostBounceSeconds.HasValue
                 && trajectory.FirstPostBounceSeconds.Value - trajectory.LastPreBounceSeconds.Value is > 0.0 and <= 0.16;
 
-            var bouncePad = hasReliableSession ? 0.025 : 0.045;
+            var bouncePad = hasReliableSession ? 0.010 : 0.030;
             var bLo = hasTightBounceBracket
                 ? trajectory.LastPreBounceSeconds!.Value - bouncePad
-                : visBounce - 0.055;
+                : visBounce - 0.045;
             var bHi = hasTightBounceBracket
                 ? trajectory.FirstPostBounceSeconds!.Value + bouncePad
-                : visBounce + 0.055;
+                : visBounce + 0.045;
 
             // Bounce cannot physically happen less than 0.18 s after contact.
             bLo = Math.Max(bLo, finalContact + 0.18);
@@ -379,7 +382,7 @@ public static class ServeTimingEstimator
                 bounceReason = bounceCheck.Reason;
                 finalBounce = bounceCheck.Accepted ? bounceCheck.CorrectedSeconds : visBounce;
                 bounceSigma = bounceCheck.Accepted
-                    ? (hasReliableSession ? 0.005 : 0.014)
+                    ? audioContactSigma
                     : bounceVisSigma;
             }
             else
@@ -458,10 +461,14 @@ public static class ServeTimingEstimator
         if (corrected < bracketLo || corrected > bracketHi)
             return new GateResult(false, visualEstimate, onset.TimestampSeconds, onset.LocalSnr, "outside-bracket");
 
-        // Gate 4: Consistent with session A/V offset when reliable.
+        // Gate 4: Consistent with session A/V offset; if a multi-serve session failed A/V sync calibration,
+        // reject audio timestamps rather than tightening sigma with an uncalibrated mux offset.
+        if (sessionAvOffset is { TotalSamples: >= 3, IsReliable: false })
+            return new GateResult(false, visualEstimate, onset.TimestampSeconds, onset.LocalSnr, "session-unreliable");
+
         if (sessionAvOffset is { IsReliable: true })
         {
-            var maxSessionDiscrepancy = Math.Max(0.055, 4.0 * sessionAvOffset.MadSeconds);
+            var maxSessionDiscrepancy = Math.Min(0.042, Math.Max(0.028, 2.5 * sessionAvOffset.MadSeconds));
             if (Math.Abs(corrected - visualEstimate) > maxSessionDiscrepancy)
                 return new GateResult(false, visualEstimate, onset.TimestampSeconds, onset.LocalSnr, "session-inconsistent");
         }

@@ -20,7 +20,8 @@ public sealed record ServeFitInput(
     bool IsStabilizedCamera = false,
     double? SessionReadoutSeconds = null,
     double LiftScale = 1.0,
-    CourtSurface? Surface = null);
+    CourtSurface? Surface = null,
+    bool ObservedBounceBeyondNet = false);
 
 public sealed record ServeFitResult(
     bool IsValid,
@@ -50,7 +51,9 @@ public sealed record ServeFitResult(
     double ReprojectionRmsPx,
     int InlierCount,
     int Iterations,
-    IReadOnlyList<Vec3> FittedPathWorld);
+    IReadOnlyList<Vec3> FittedPathWorld,
+    double? FlightAverageSpeedKmh = null,
+    double? FlightEndSpeedKmh = null);
 
 /// <summary>
 /// Pure C# 3D physics-constrained Levenberg-Marquardt serve trajectory fitter with Huber robust loss,
@@ -64,15 +67,16 @@ public static class ServePhysicsFitter
     private const double FitDt = 0.004;
     private const double FinalDt = 0.002;
     private const double DefaultReadoutSeconds = 0.012;
-    private const double HuberDelta = 2.5;
+    private const double HuberDelta = 2.15;
+    private const double NetContactToleranceM = PhysicsConstants.Radius * 0.4;
     private const double ServiceBoxLengthM = CourtGeometry.XFarServiceLine - CourtGeometry.XNet; // 6.40 m
     private const double LineToleranceM = 0.07; // 5 cm line width + ball contact patch
 
     // Parameter indices in canonical serve coordinates (+X down court from server baseline at X=0):
     // 0: vMs (m/s), 1: elevDeg, 2: azimDeg, 3: topspinRpm, 4: sidespinRpm,
     // 5: x0M, 6: y0M, 7: h0M, 8: t0Sec, 9: readoutSec
-    private static readonly double[] ParamMin = [10.0, -14.0, -28.0, -800.0, -3500.0, -2.5, -5.2, 1.50, -100.0, 0.0];
-    private static readonly double[] ParamMax = [72.0,  36.0,  28.0, 4500.0,  3500.0,  2.5,  5.2, 3.60, 1e6,    0.032];
+    private static readonly double[] ParamMin = [10.0, -14.0, -28.0, 0.0, -3500.0, -1.2, -5.2, 1.50, -100.0, 0.0];
+    private static readonly double[] ParamMax = [72.0,  36.0,  28.0, 4500.0,  3500.0,  1.0,  5.2, 3.60, 1e6,    0.032];
     private static readonly double[] DiffStep = [0.06,  0.03,  0.03,  25.0,    25.0,   0.015, 0.015, 0.012, 0.0015, 0.001];
 
     public static ServeFitResult Fit(ServeFitInput input)
@@ -84,7 +88,7 @@ public static class ServePhysicsFitter
         var isFar = input.ServerEnd == DetectedCourtEnd.Far;
         var camRep = input.RepresentativeCamera;
         var scaleH = camRep.ImageHeight / 720.0;
-        var baseSigmaPx = Math.Max(2.0, 2.8 * scaleH);
+        var baseSigmaPx = Math.Max(1.6, 2.05 * scaleH);
 
         // Build lookup from FrameIndex -> CameraModel so handheld motion is modeled per frame.
         var camByFrame = new Dictionary<int, CameraModel>();
@@ -107,6 +111,7 @@ public static class ServePhysicsFitter
         }
 
         var usePostBounce = ShouldUsePostBounce(input);
+        var tBounceRef = input.Timing.BounceSeconds ?? input.FlightPoints[^1].TimestampSeconds;
         if (usePostBounce)
         {
             var maxPost = Math.Min(6, input.PostBouncePoints.Count);
@@ -114,18 +119,21 @@ public static class ServePhysicsFitter
             {
                 var pt = input.PostBouncePoints[i];
                 var cam = camByFrame.GetValueOrDefault(pt.FrameIndex, camRep);
-                // Down-weight post-bounce slightly since court e/mu vary across surfaces.
-                var sig = baseSigmaPx * 1.65 / Math.Sqrt(Math.Clamp(pt.Confidence, 0.35, 1.0));
+                // Propagate bounce-model (e, mu) velocity uncertainty linearly with elapsed time after bounce:
+                // early post-bounce frames tightly anchor the bounce vertex, while later frames near apex carry less weight.
+                var dtAfter = Math.Max(0.0, pt.TimestampSeconds - tBounceRef);
+                var sig = double.Hypot(baseSigmaPx * 1.45, 21.0 * scaleH * dtAfter)
+                          / Math.Sqrt(Math.Clamp(pt.Confidence, 0.35, 1.0));
                 flightObs.Add(new Obs2D(pt.TimestampSeconds, pt.X, pt.Y, sig, cam, IsPostBounce: true));
             }
         }
 
         // Canonicalize pose prior & bounce hint into +X serve frame.
         var priorContactCanon = ToCanonical(input.PosePrior.EstimatedContactWorld, isFar);
-        var priorX0 = Math.Clamp(priorContactCanon.X, -2.0, 2.0);
+        var priorX0 = Math.Clamp(priorContactCanon.X, -0.75, 0.55);
         var priorY0 = Math.Clamp(priorContactCanon.Y, -4.8, 4.8);
         var priorH0 = Math.Clamp(input.PosePrior.ContactHeightM, 1.65, 3.45);
-        var sigX0 = Math.Clamp(input.PosePrior.ContactPositionSigmaXM, 0.25, 1.20);
+        var sigX0 = Math.Clamp(input.PosePrior.ContactPositionSigmaXM, 0.25, 0.40);
         var sigY0 = Math.Clamp(input.PosePrior.ContactPositionSigmaYM, 0.20, 1.50);
         var sigH0 = Math.Clamp(input.PosePrior.ContactHeightSigmaM, 0.12, 0.45);
 
@@ -149,27 +157,42 @@ public static class ServePhysicsFitter
         }
         else
         {
-            // No toss or audio contact: allow t0 to slide up to 0.26 s earlier than firstFlight so fast serves
-            // that dropped 2-4 blurred frames right off the racket don't inflate speed!
-            sigT0 = 0.12;
+            // No toss or audio contact: VisualContactSeconds is just ~0.5 frame before firstFlight, which is typically
+            // 70-120 ms after true contact when blurred early frames are missed. Center weak prior ~85 ms earlier
+            // with wide sigma so 3D baseline X0 + flight rays determine t0 without pulling speed up / bounce long.
+            priorT0 = tFirstFlight - 0.085;
+            sigT0 = 0.45;
             t0Min = tFirstFlight - 0.28;
-            t0Max = tFirstFlight + 0.015;
+            t0Max = tFirstFlight + 0.005;
         }
 
         var priorReadout = input.SessionReadoutSeconds ?? (input.IsStabilizedCamera ? 0.006 : DefaultReadoutSeconds);
         var sigReadout = input.SessionReadoutSeconds.HasValue ? 0.003 : (input.IsStabilizedCamera ? 0.012 : 0.008);
 
         // Optional bounce pixel & bounce time observations.
-        var useBouncePx = input.BouncePixel.HasValue && !input.NetFaultHint &&
+        // Only trust 2D linear-tangent visual BouncePixel / BounceTime when the frame gap bracketing the bounce vertex
+        // (on either side) is tight (<= 80 ms); across wider gaps, linear tangents ignore gravity curvature on both arcs
+        // and systematically intersect too high on screen (too long in depth).
+        var bounceGapSec = input.PostBouncePoints.Count > 0
+            ? Math.Max(
+                input.PostBouncePoints[0].TimestampSeconds - input.FlightPoints[^1].TimestampSeconds,
+                input.FlightPoints.Count >= 2 ? input.FlightPoints[^1].TimestampSeconds - input.FlightPoints[^2].TimestampSeconds : 0.0)
+            : double.NaN;
+        var wideGapWithPost = usePostBounce && double.IsFinite(bounceGapSec) && bounceGapSec > 0.080;
+        var useBouncePx = !wideGapWithPost && input.BouncePixel.HasValue && !input.NetFaultHint &&
                           (input.BounceWorldHint is null || ToCanonical(input.BounceWorldHint.Value, isFar).X >= CourtGeometry.XNet - 0.5);
+        var bouncePxSigma = usePostBounce ? baseSigmaPx * 2.0 : baseSigmaPx * 1.35;
         var bounceCam = input.Timing.BounceSeconds.HasValue && input.FrameCameras is not null
             ? LookupCamera(input.FrameCameras, input.Timing.BounceSeconds.Value) ?? camRep
             : camRep;
-        var useBounceTime = input.Timing.BounceSeconds.HasValue && !input.NetFaultHint &&
+        var useBounceTime = (!wideGapWithPost || input.Timing.AudioBounceAccepted) &&
+                            input.Timing.BounceSeconds.HasValue && !input.NetFaultHint &&
                             input.Timing.BounceSeconds.Value > tFirstFlight + 0.12;
         var bounceTimeSig = input.Timing.AudioBounceAccepted
             ? Math.Clamp(input.Timing.BounceSigmaSeconds ?? 0.008, 0.005, 0.020)
-            : Math.Clamp((input.Timing.BounceSigmaSeconds ?? 0.022) * 1.4, 0.018, 0.060);
+            : usePostBounce
+                ? Math.Clamp((input.Timing.BounceSigmaSeconds ?? 0.022) * 2.2, 0.035, 0.075)
+                : Math.Clamp((input.Timing.BounceSigmaSeconds ?? 0.022) * 1.4, 0.018, 0.060);
 
         var ctx = new FitContext(
             Obs: flightObs,
@@ -178,11 +201,13 @@ public static class ServePhysicsFitter
             LiftScale: Math.Clamp(input.LiftScale, 0.75, 1.25),
             UseBouncePixel: useBouncePx,
             BouncePixel: input.BouncePixel ?? default,
-            BouncePixelSigma: baseSigmaPx * 1.35,
+            BouncePixelSigma: bouncePxSigma,
             BounceCam: bounceCam,
             UseBounceTime: useBounceTime,
             BounceTimeSec: input.Timing.BounceSeconds ?? 0.0,
             BounceTimeSigma: bounceTimeSig,
+            ObservedBounceBeyondNet: input.ObservedBounceBeyondNet && !input.NetFaultHint,
+            NetFaultHint: input.NetFaultHint,
             PriorX0: priorX0, SigX0: sigX0,
             PriorY0: priorY0, SigY0: sigY0,
             PriorH0: priorH0, SigH0: sigH0,
@@ -212,24 +237,16 @@ public static class ServePhysicsFitter
         }
         rankedSeeds.Sort((a, b) => a.Cost.CompareTo(b.Cost));
 
-        var startsToRun = Math.Min(2, rankedSeeds.Count);
+        var startsToRun = rankedSeeds.Count;
         for (var s = 0; s < startsToRun; s++)
         {
-            var (pSol, cost, iters, conv) = RunLevenbergMarquardt(rankedSeeds[s].P, ctx, FitDt, tMaxSim, scratchPath, maxIterations: 28);
+            var (pSol, cost, iters, conv) = RunLevenbergMarquardt(rankedSeeds[s].P, ctx, FitDt, tMaxSim, scratchPath, maxIterations: 32);
             if (cost < bestCost)
             {
                 bestCost = cost;
                 bestP = pSol;
                 bestIter = iters;
                 bestConv = conv;
-            }
-
-            // Early exit when the top seed already achieves tight sub-3.5 px RMS!
-            if (s == 0)
-            {
-                var rmsCheck = ComputeFlightRmsPx(pSol, ctx, FitDt, tMaxSim, scratchPath);
-                if (rmsCheck <= 3.5 * scaleH && conv)
-                    break;
             }
         }
 
@@ -239,6 +256,81 @@ public static class ServePhysicsFitter
         // 2. Final high-resolution RK4 evaluation (dt = 0.002 s) + Jacobian uncertainty!
         var finalBuf = new Vec3[(int)(tMaxSim / FinalDt) + 16];
         var finalSim = SimulateCanonical(bestP, ctx.Surface, ctx.LiftScale, FinalDt, Math.Max(tMaxSim, 2.0), doBounce: true, finalBuf);
+
+        // Physical consistency refit for net faults: if the fitted path itself hits the net (or lands short
+        // of the net when visual tracking already flagged a net hit, e.g. post-net drop frames pulling the arc
+        // down) and no verified post-net court bounce was observed, drop bounce anchors and trim post-net frames.
+        for (var netPass = 0; netPass < 2; netPass++)
+        {
+            var curNetClearance = finalSim.HasNet ? finalSim.ZNet - CourtGeometry.NetHeightAtY(finalSim.YNet) : (double?)null;
+            var landedShortOnNetHint = input.NetFaultHint && finalSim.HasLand && finalSim.XLand < CourtGeometry.XNet;
+            if ((!(curNetClearance < -NetContactToleranceM) && !landedShortOnNetHint) || ctx.ObservedBounceBeyondNet)
+                break;
+
+            var curFlightOnly = ctx.Obs.Where(o => !o.IsPostBounce).ToList();
+            var preNetObs = curNetClearance < -NetContactToleranceM && finalSim.HasNet
+                ? curFlightOnly.Where(o => o.T <= bestP[8] + finalSim.TNet + 0.010).ToList()
+                : curFlightOnly;
+
+            // On flagged net hits, a >= 120 ms gap after >= 6 contiguous flight frames (>= 150 ms) separates
+            // the pre-net serve flight from post-net dribble/floor-drop detections.
+            if (input.NetFaultHint && preNetObs.Count >= 7)
+            {
+                var firstT = preNetObs[0].T;
+                for (var oi = 6; oi < preNetObs.Count; oi++)
+                {
+                    if (preNetObs[oi].T - preNetObs[oi - 1].T >= 0.12 &&
+                        preNetObs[oi - 1].T - firstT >= 0.15)
+                    {
+                        preNetObs = preNetObs.Take(oi).ToList();
+                        break;
+                    }
+                }
+            }
+
+            var hasPostNetTrim = preNetObs.Count >= 6 && preNetObs.Count < curFlightOnly.Count;
+            var dropAnchors = netPass == 0 && (ctx.UseBouncePixel || ctx.UseBounceTime || ctx.Obs.Any(o => o.IsPostBounce));
+            if (!dropAnchors && !hasPostNetTrim)
+                break;
+
+            var netObs = hasPostNetTrim ? preNetObs : curFlightOnly;
+            var netCtx = ctx with
+            {
+                Obs = netObs,
+                UseBouncePixel = false,
+                UseBounceTime = false,
+                ObservedBounceBeyondNet = false,
+                NeedBounceInSim = false
+            };
+            var netSeeds = BuildInitialSeeds(input with { BounceWorldHint = null }, netCtx, isFar, priorX0, priorY0, priorH0, priorT0, priorReadout);
+            netSeeds.Insert(0, (double[])bestP.Clone());
+
+            double[]? netBestP = null;
+            var netBestCost = double.PositiveInfinity;
+            var netBestIter = 0;
+            var netBestConv = false;
+            for (var ns = 0; ns < Math.Min(3, netSeeds.Count); ns++)
+            {
+                ClampParams(netSeeds[ns], netCtx);
+                var (pSol, cost, iters, conv) = RunLevenbergMarquardt(netSeeds[ns], netCtx, FitDt, tMaxSim, scratchPath, maxIterations: 28);
+                if (cost < netBestCost)
+                {
+                    netBestCost = cost;
+                    netBestP = pSol;
+                    netBestIter = iters;
+                    netBestConv = conv;
+                }
+            }
+
+            if (netBestP is null)
+                break;
+
+            bestP = netBestP;
+            bestIter = netBestIter;
+            bestConv = netBestConv;
+            ctx = netCtx;
+            finalSim = SimulateCanonical(bestP, ctx.Surface, ctx.LiftScale, FinalDt, Math.Max(tMaxSim, 2.0), doBounce: true, finalBuf);
+        }
 
         // Compute Jacobian covariance at optimum using Huber weights from final residuals.
         var (speedSigKmh, elevSigDeg, spinSigRpm, heightSigM, rmsPx, inliers) =
@@ -262,9 +354,7 @@ public static class ServePhysicsFitter
             : (double?)null;
 
         // Ball hits the net if its fitted center crosses X = 11.885 m below net tape minus half a ball radius.
-        var isNetFault = finalSim.HasNet && finalSim.ZNet < CourtGeometry.NetHeightAtY(finalSim.YNet) - PhysicsConstants.Radius * 0.4;
-        if (!isNetFault && finalSim.HasLand && finalSim.XLand < CourtGeometry.XNet - 0.15)
-            isNetFault = true;
+        var isNetFault = netClearance < -NetContactToleranceM;
 
         Vec3? bounceWorld = null;
         double? bounceFromNet = null;
@@ -339,7 +429,10 @@ public static class ServePhysicsFitter
             ReprojectionRmsPx: rmsPx,
             InlierCount: inliers,
             Iterations: bestIter,
-            FittedPathWorld: pathWorld);
+            FittedPathWorld: pathWorld,
+            FlightAverageSpeedKmh: isNetFault ? null : ComputeFlightAverageSpeed(finalSim, finalBuf),
+            FlightEndSpeedKmh: isNetFault ? finalSim.SpeedAtNetMs * 3.6
+                : finalSim.HasLand ? finalSim.SpeedAtLandingMs * 3.6 : null);
     }
 
     /// <summary>
@@ -364,8 +457,8 @@ public static class ServePhysicsFitter
         double contactWorldY,
         bool isFar)
     {
-        if (bounceFromNetM < 0.02)
-            return (false, "net");
+        if (bounceFromNetM < 0.0)
+            return (false, "short");
         if (bounceFromNetM > ServiceBoxLengthM + LineToleranceM)
             return (false, "long");
         if (Math.Abs(bounceWorldY) > CourtGeometry.HalfSinglesWidth + LineToleranceM)
@@ -399,14 +492,16 @@ public static class ServePhysicsFitter
                 return false;
         }
 
-        // Verify early post-bounce points aren't dropping straight downward into the net mesh.
+        // Verify early post-bounce points are actually rising off the court (not dropping into net mesh or past-apex tail).
         var p0 = input.PostBouncePoints[0];
         var pLast = input.PostBouncePoints[Math.Min(3, input.PostBouncePoints.Count - 1)];
         var dt = pLast.TimestampSeconds - p0.TimestampSeconds;
         if (dt <= 0.01)
             return false;
         var vy = (pLast.Y - p0.Y) / dt;
-        var maxDown = input.RepresentativeCamera.ImageHeight * (input.ServerEnd == DetectedCourtEnd.Far ? 0.12 : 0.05);
+        var maxDown = input.ServerEnd == DetectedCourtEnd.Far
+            ? input.RepresentativeCamera.ImageHeight * 0.12
+            : 0.0;
         return vy <= maxDown;
     }
 
@@ -672,7 +767,8 @@ public static class ServePhysicsFitter
     {
         var sim = SimulateCanonical(p, ctx.Surface, ctx.LiftScale, dt, tMax, ctx.NeedBounceInSim, buf);
 
-        var extraRows = (ctx.UseBouncePixel ? 2 : 0) + (ctx.UseBounceTime ? 1 : 0) + 7;
+        var extraRows = (ctx.UseBouncePixel ? 2 : 0) + (ctx.UseBounceTime ? 1 : 0)
+            + (ctx.ObservedBounceBeyondNet ? 1 : 0) + (ctx.NetFaultHint ? 1 : 0) + 7;
         var res = new double[ctx.Obs.Count * 2 + extraRows];
         var idx = 0;
 
@@ -748,12 +844,32 @@ public static class ServePhysicsFitter
             res[idx++] = rt;
         }
 
+        // A tracked bounce on the receiving side supports a first flight through the net plane.
+        // Penalize a modeled collision even when the simulated path would match observations after it.
+        if (ctx.ObservedBounceBeyondNet)
+        {
+            const double clearanceSigmaM = 0.006;
+            var shortfall = sim.HasNet
+                ? (CourtGeometry.NetHeightAtY(sim.YNet) + PhysicsConstants.Radius) - sim.ZNet
+                : sim.HasLand ? CourtGeometry.XNet - sim.XLand : 1.0;
+            res[idx++] = Math.Max(0.0, shortfall) / clearanceSigmaM;
+        }
+
+        // Mirror of ObservedBounceBeyondNet: when the tracker directly saw a rebound/drop at the net plane,
+        // penalize trajectories that hallucinate clearing the net at high speed.
+        if (ctx.NetFaultHint)
+        {
+            const double netHitSigmaM = 0.008;
+            var excess = sim.HasNet ? sim.ZNet - (CourtGeometry.NetHeightAtY(sim.YNet) - PhysicsConstants.Radius) : 0.0;
+            res[idx++] = Math.Max(0.0, excess) / netHitSigmaM;
+        }
+
         // 4. Physical & pose priors (un-Huberized Gaussian priors matching reference/camera_views.py).
         res[idx++] = (p[5] - ctx.PriorX0) / ctx.SigX0;
         res[idx++] = (p[6] - ctx.PriorY0) / ctx.SigY0;
         res[idx++] = (p[7] - ctx.PriorH0) / ctx.SigH0;
         res[idx++] = (p[8] - ctx.PriorT0) / ctx.SigT0;
-        res[idx++] = (p[3] - 800.0) / 2200.0;          // gentle topspin prior
+        res[idx++] = (p[3] - 850.0) / 950.0;           // physical serve topspin prior (regularizes behind-baseline depth-spin degeneracy)
         res[idx++] = p[4] / 1800.0;                    // gentle sidespin prior
         res[idx++] = (p[9] - ctx.PriorReadout) / ctx.SigReadout;
 
@@ -766,10 +882,12 @@ public static class ServePhysicsFitter
         double ZNet,
         double YNet,
         double TNet,
+        double SpeedAtNetMs,
         bool HasLand,
         double XLand,
         double YLand,
-        double TLand);
+        double TLand,
+        double SpeedAtLandingMs);
 
     /// <summary>
     /// Allocation-free canonical (+X) RK4 serve integrator reusing exact ServePhysics aerodynamics & bounce.
@@ -797,9 +915,9 @@ public static class ServePhysicsFitter
         var pos = new Vec3(p[5], p[6], p[7]);
 
         var hasNet = false;
-        double zNet = 0, yNet = 0, tNet = 0;
+        double zNet = 0, yNet = 0, tNet = 0, speedAtNetMs = 0;
         var hasLand = false;
-        double xLand = 0, yLand = 0, tLand = 0;
+        double xLand = 0, yLand = 0, tLand = 0, speedAtLandingMs = 0;
 
         var maxSteps = Math.Min(pathBuf.Length - 1, (int)(tMax / dt));
         pathBuf[0] = pos;
@@ -827,13 +945,19 @@ public static class ServePhysicsFitter
             var nvel = vel + (dt / 6.0) * (k1v + 2.0 * k2v + 2.0 * k3v + k4v);
             var nt = t + dt;
 
-            if (!hasNet && pos.X < CourtGeometry.XNet && npos.X >= CourtGeometry.XNet)
+            if (!hasNet && !hasLand && pos.X < CourtGeometry.XNet && npos.X >= CourtGeometry.XNet)
             {
                 var f = (CourtGeometry.XNet - pos.X) / (npos.X - pos.X);
-                zNet = pos.Z + f * (npos.Z - pos.Z);
-                yNet = pos.Y + f * (npos.Y - pos.Y);
-                tNet = t + f * dt;
-                hasNet = true;
+                var height = pos.Z + f * (npos.Z - pos.Z);
+                // A first bounce earlier in this step takes precedence over crossing the net plane.
+                if (height > PhysicsConstants.Radius)
+                {
+                    zNet = height;
+                    yNet = pos.Y + f * (npos.Y - pos.Y);
+                    tNet = t + f * dt;
+                    speedAtNetMs = (vel + f * (nvel - vel)).Length();
+                    hasNet = true;
+                }
             }
 
             if (!hasLand && npos.Z <= PhysicsConstants.Radius && pos.Z > npos.Z)
@@ -844,6 +968,7 @@ public static class ServePhysicsFitter
                 xLand = pHit.X;
                 yLand = pHit.Y;
                 tLand = t + f * dt;
+                speedAtLandingMs = vHit.Length();
                 hasLand = true;
 
                 if (doBounce)
@@ -874,7 +999,24 @@ public static class ServePhysicsFitter
                 break;
         }
 
-        return new FastSimSummary(step + 1, hasNet, zNet, yNet, tNet, hasLand, xLand, yLand, tLand);
+        return new FastSimSummary(step + 1, hasNet, zNet, yNet, tNet, speedAtNetMs,
+            hasLand, xLand, yLand, tLand, speedAtLandingMs);
+    }
+
+    private static double? ComputeFlightAverageSpeed(FastSimSummary simulation, Vec3[] path)
+    {
+        if (!simulation.HasLand || simulation.TLand <= 0.0)
+            return null;
+
+        // Sum the path up to the last complete sample before impact, then add the exact final segment.
+        var lastPreBounceSample = Math.Min(simulation.StepCount - 1, (int)Math.Ceiling(simulation.TLand / FinalDt) - 1);
+        var distance = 0.0;
+        for (var i = 1; i <= lastPreBounceSample; i++)
+            distance += (path[i] - path[i - 1]).Length();
+
+        var landing = new Vec3(simulation.XLand, simulation.YLand, PhysicsConstants.Radius);
+        distance += (landing - path[lastPreBounceSample]).Length();
+        return 3.6 * distance / simulation.TLand;
     }
 
     private static Vec3 AccelScaled(Vec3 vel, Vec3 omg, double liftScale)
@@ -1018,6 +1160,8 @@ public static class ServePhysicsFitter
         bool UseBounceTime,
         double BounceTimeSec,
         double BounceTimeSigma,
+        bool ObservedBounceBeyondNet,
+        bool NetFaultHint,
         double PriorX0, double SigX0,
         double PriorY0, double SigY0,
         double PriorH0, double SigH0,
