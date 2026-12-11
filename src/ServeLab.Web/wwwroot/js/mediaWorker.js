@@ -85,6 +85,17 @@ async function openFile(f) {
     if (!info) {
         return { supported: false, error: error ?? 'Could not read the video container (MP4/MOV expected).' };
     }
+    // Fragmented MP4: the moov holds no samples and the header duration is often 0. Parse every moof too;
+    // mp4box skips mdat payloads (discardMdatData), so only the fragment headers are read.
+    if (info.isFragmented) {
+        while (!error && pos < file.size) {
+            const buf = await file.slice(pos, Math.min(file.size, pos + HEADER_CHUNK)).arrayBuffer();
+            buf.fileStart = pos;
+            const next = mp4.appendBuffer(buf);
+            pos = typeof next === 'number' && next > pos ? next : pos + buf.byteLength;
+        }
+        mp4.flush();
+    }
 
     const vt = info.videoTracks?.[0];
     if (!vt) return { supported: false, error: 'No video track found.' };
@@ -134,9 +145,13 @@ async function openFile(f) {
     const n = byPts.length;
     const firstUs = n > 0 ? ptsUs[byPts[0]] : 0;
     const lastUs = n > 0 ? ptsUs[byPts[n - 1]] : 0;
-    const durationSeconds = vt.timescale > 0 && vt.duration > 0
+    const lastSample = n > 0 ? vsamples[byPts[n - 1]] : null;
+    const samplesEndSeconds = lastSample ? (lastUs + Math.round((lastSample.duration / lastSample.timescale) * 1e6)) / 1e6 : 0;
+    const headerSeconds = vt.timescale > 0 && vt.duration > 0
         ? vt.duration / vt.timescale
         : (info.duration && info.timescale ? info.duration / info.timescale : 0);
+    // Fragmented files report 0 in the header; fall back to the end of the last frame.
+    const durationSeconds = headerSeconds > 0 ? headerSeconds : samplesEndSeconds;
     const rot90 = Math.abs(video.rotation) % 180 === 90;
     video.displayWidth = rot90 ? config.codedHeight : config.codedWidth;
     video.displayHeight = rot90 ? config.codedWidth : config.codedHeight;
