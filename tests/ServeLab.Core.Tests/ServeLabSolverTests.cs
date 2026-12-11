@@ -23,6 +23,25 @@ public sealed class ServeLabSolverTests
     }
 
     [Fact]
+    public void ServeSpeedsUseOnlyTheFlightBeforeTheFirstBounce()
+    {
+        var state = ServeLabSolver.ApplyPreset(ServeLabState.Default, ServeLabSolver.Presets[0]);
+        var solution = ServeLabSolver.Solve(state);
+        var flight = solution.Main;
+
+        Assert.NotNull(solution.TravelSpeedKmh);
+        Assert.NotNull(solution.BounceSpeedKmh);
+        var travel = solution.TravelSpeedKmh.Value;
+        var bounce = solution.BounceSpeedKmh.Value;
+        var contact = new Vec3(-state.BehindBaselineM, 0, state.ContactHeightM);
+        var firstBounce = new Vec3(flight.XLand!.Value, flight.YLand!.Value, PhysicsConstants.Radius);
+        var chordSpeedKmh = 3.6 * (firstBounce - contact).Length() / flight.TLand!.Value;
+        Assert.InRange(travel, chordSpeedKmh, chordSpeedKmh + 0.5);
+        Assert.Equal(flight.VLandMs!.Value * 3.6, bounce, 6);
+        Assert.True(state.SpeedKmh > travel && travel > bounce);
+    }
+
+    [Fact]
     public void StandingBackSweep_DoesNotIncreaseMarginForFlatRecServe()
     {
         var flat = ServeLabSolver.ApplyPreset(ServeLabState.Default, ServeLabSolver.Presets[0]);

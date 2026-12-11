@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.Playwright;
 using ServeLab.Core.Physics;
 using Xunit.Abstractions;
@@ -80,6 +81,15 @@ public sealed class ServeLabParityE2ETests(ServeLabWebFixture fixture, ITestOutp
                 Assert.Equal(refIn, blzIn);
             }
 
+            await blazorPage.Locator("#presets button[data-p='0']").ClickAsync();
+            await Assertions.Expect(blazorPage.Locator("#impact-speed")).ToContainTextAsync("120.0 km/h");
+            var travel = await ReadKmhAsync(blazorPage, "#travel-speed");
+            var bounce = await ReadKmhAsync(blazorPage, "#bounce-speed");
+            Assert.Equal(102.6, travel);
+            Assert.True(120.0 > travel && travel > bounce);
+            await Assertions.Expect(blazorPage.Locator("#travel-bounce-weight")).ToHaveCountAsync(0);
+            await Assertions.Expect(blazorPage.Locator("#video-results-title")).ToHaveCountAsync(0);
+
             // Interactive checks: pin serve, switch surface, reset restores default 1 pin.
             await blazorPage.Locator("#pin").ClickAsync();
             Assert.Equal(2, await blazorPage.Locator("#pinRows tr").CountAsync());
@@ -113,52 +123,18 @@ public sealed class ServeLabParityE2ETests(ServeLabWebFixture fixture, ITestOutp
     }
 
     [Fact]
-    public async Task ServeLab_SpeedCalibrationAppliesByDefaultAndCanBeTurnedOff()
+    public async Task ServeLab_ManualImpactSpeedIsRestoredOnReload()
     {
         var page = await fixture.Browser.NewPageAsync();
         try
         {
             await page.GotoAsync($"{fixture.BaseUrl}/lab", new PageGotoOptions { WaitUntil = WaitUntilState.NetworkIdle });
-            await page.Locator(".lab-calibration summary").ClickAsync();
-
-            var useCalibration = page.GetByRole(AriaRole.Checkbox, new() { Name = "Use calibration" });
-            var speed = page.Locator("#oKmh");
-            var target = page.Locator("#speed-calibration-target");
-            var add = page.GetByRole(AriaRole.Button, new() { Name = "Add pair" });
-            await Assertions.Expect(useCalibration).ToBeCheckedAsync();
-
-            await AddReadingsAsync("200", "160");
-            await Assertions.Expect(speed).ToContainTextAsync("160 km/h");
-            await AddReadingsAsync("100", "100");
-            await AddReadingsAsync("150", "105");
-            await target.FillAsync("150");
-            await target.PressAsync("Tab");
-            await Assertions.Expect(speed).ToContainTextAsync("120 km/h");
-            var calibratedAngle = await page.Locator("#rTh").InnerTextAsync();
-
-            await useCalibration.UncheckAsync();
-            await Assertions.Expect(speed).ToContainTextAsync("150 km/h");
-            Assert.NotEqual(calibratedAngle, await page.Locator("#rTh").InnerTextAsync());
-            await useCalibration.CheckAsync();
-            await Assertions.Expect(speed).ToContainTextAsync("120 km/h");
-            await Assertions.Expect(page.Locator("#rTh")).ToHaveTextAsync(calibratedAngle);
-
             await page.Locator("#kmh").FillAsync("130");
-            await Assertions.Expect(speed).ToContainTextAsync("130 km/h");
-            await Assertions.Expect(target).ToHaveValueAsync("");
+            await Assertions.Expect(page.Locator("#impact-speed")).ToContainTextAsync("130.0 km/h");
 
             await page.ReloadAsync(new PageReloadOptions { WaitUntil = WaitUntilState.NetworkIdle });
-            await page.Locator(".lab-calibration summary").ClickAsync();
-            await Assertions.Expect(useCalibration).ToBeCheckedAsync();
-            await Assertions.Expect(page.Locator(".lab-calibration-readings li")).ToHaveCountAsync(0);
-            await Assertions.Expect(speed).ToContainTextAsync("130 km/h");
-
-            async Task AddReadingsAsync(string fitted, string reference)
-            {
-                await page.Locator("#speed-calibration-fit").FillAsync(fitted);
-                await page.Locator("#speed-calibration-reference").FillAsync(reference);
-                await add.ClickAsync();
-            }
+            await Assertions.Expect(page.Locator("#kmh")).ToHaveValueAsync("130");
+            await Assertions.Expect(page.Locator("#impact-speed")).ToContainTextAsync("130.0 km/h");
         }
         finally
         {
@@ -166,4 +142,9 @@ public sealed class ServeLabParityE2ETests(ServeLabWebFixture fixture, ITestOutp
         }
     }
 
+    private static async Task<double> ReadKmhAsync(IPage page, string selector)
+    {
+        var text = await page.Locator(selector).InnerTextAsync();
+        return double.Parse(text.Split(' ')[0], CultureInfo.InvariantCulture);
+    }
 }

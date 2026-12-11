@@ -49,7 +49,9 @@ public sealed record ServeLabSolution(
     bool HitsNet,
     bool CanReachTarget,
     double NetClearanceM,
-    IReadOnlyList<Vec3> DisplayPath);
+    IReadOnlyList<Vec3> DisplayPath,
+    double? TravelSpeedKmh = null,
+    double? BounceSpeedKmh = null);
 
 public static class ServeLabSolver
 {
@@ -143,6 +145,9 @@ public static class ServeLabSolver
         var clearance = (main.ZNet ?? 0.0) - zNeed;
 
         var displayPath = BuildDisplayPath(main.Path, hitsNet, main.ZNet);
+        var endsAtNet = hitsNet && main.TNet is { } netTime && (main.TLand is null || netTime < main.TLand.Value);
+        var travelSpeedKmh = endsAtNet ? null : ComputeTravelSpeedKmh(main, mainOpts.Dt);
+        var bounceSpeedKmh = endsAtNet ? null : main.VLandMs * 3.6;
 
         return new ServeLabSolution(
             Window: window,
@@ -155,7 +160,26 @@ public static class ServeLabSolver
             HitsNet: hitsNet,
             CanReachTarget: canReach,
             NetClearanceM: clearance,
-            DisplayPath: displayPath);
+            DisplayPath: displayPath,
+            TravelSpeedKmh: travelSpeedKmh,
+            BounceSpeedKmh: bounceSpeedKmh);
+    }
+
+    private static double? ComputeTravelSpeedKmh(SimulationResult simulation, double dt)
+    {
+        if (simulation.Path is not { Count: > 0 } path || simulation.TLand is not > 0.0 ||
+            simulation.XLand is not { } landingX || simulation.YLand is not { } landingY)
+            return null;
+
+        var flightTime = simulation.TLand.Value;
+        var lastPreBounce = Math.Min(path.Count - 1, (int)Math.Ceiling(flightTime / dt) - 1);
+        var distance = 0.0;
+        for (var i = 1; i <= lastPreBounce; i++)
+            distance += (path[i] - path[i - 1]).Length();
+
+        var landing = new Vec3(landingX, landingY, PhysicsConstants.Radius);
+        distance += (landing - path[lastPreBounce]).Length();
+        return 3.6 * distance / flightTime;
     }
 
     public static ServeLabState ApplyPreset(ServeLabState current, ServeLabPreset preset)

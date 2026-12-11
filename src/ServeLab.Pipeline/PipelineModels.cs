@@ -95,7 +95,11 @@ public sealed record ServeMeasurement(
     double TrackingCoverage,
     double? CalibrationResidualPx,
     double? SpeedErrorBarKmh = null,
-    double? LaunchAngleErrorBarDeg = null);
+    double? LaunchAngleErrorBarDeg = null,
+    double? TopspinRpm = null,
+    bool IsNetFault = false,
+    double? FlightAverageSpeedKmh = null,
+    double? FlightEndSpeedKmh = null);
 
 public sealed record VideoAnalysisResult(
     VideoMetadata Metadata,

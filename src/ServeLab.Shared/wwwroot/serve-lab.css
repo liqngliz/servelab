@@ -219,6 +219,83 @@
     }
 }
 
+.lab-speeds {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    overflow: hidden;
+    background: var(--line);
+    margin: 10px 0 0;
+}
+
+.lab-speeds > div {
+    background: var(--bg);
+    padding: 8px 10px;
+}
+
+.lab-speeds dt,
+.lab-speed-detail {
+    color: var(--mute);
+    font-size: 13px;
+}
+
+.lab-speeds dd {
+    margin: 0;
+}
+
+.lab-speeds dd:not(.lab-speed-detail) {
+    font: 600 20px "Barlow Condensed", sans-serif;
+}
+
+.lab-video-results {
+    margin-bottom: 18px;
+}
+
+.lab-speed-warning {
+    color: var(--mute);
+    font-size: 13px;
+    margin: 6px 0 0;
+}
+
+.lab-travel-calibration {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 16px;
+    margin: 10px 0 0;
+    padding: 8px 10px 10px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+}
+
+.lab-travel-calibration .lab-ctl {
+    margin: 0 0 6px;
+}
+
+.lab-travel-calibration > small {
+    grid-column: 1 / -1;
+    color: var(--mute);
+}
+
+.lab-travel-scale {
+    display: flex;
+    justify-content: space-between;
+    color: var(--mute);
+    font-size: 13px;
+}
+
+.lab-video-fps {
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+@media (max-width: 460px) {
+    .lab-travel-calibration {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
 .lab-sticky {
     display: none;
 }
@@ -414,7 +491,8 @@
     line-height: 1.35;
 }
 
-.lab-aside input[type="range"] {
+.lab-aside input[type="range"],
+.lab-travel-calibration input[type="range"] {
     width: 100%;
     height: 30px;
     margin: 2px 0;
@@ -453,47 +531,4 @@
     cursor: pointer;
     color: var(--ink);
     font-weight: 600;
-}
-
-.lab-calibration {
-    border-top: 1px solid var(--line);
-    margin: 0 0 12px;
-    padding: 8px 0 0;
-}
-
-.lab-calibration summary {
-    cursor: pointer;
-    font-weight: 600;
-    margin-bottom: 8px;
-}
-
-.lab-calibration-pair {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
-}
-
-.lab-calibration input[type="number"] {
-    box-sizing: border-box;
-    width: 100%;
-    padding: 6px 8px;
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    background: var(--bg);
-    color: var(--ink);
-    font: inherit;
-}
-
-.lab-calibration-readings {
-    list-style: none;
-    padding: 0;
-    margin: 8px 0;
-}
-
-.lab-calibration-readings li {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin: 4px 0;
 }

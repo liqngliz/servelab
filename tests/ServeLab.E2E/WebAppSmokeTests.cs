@@ -33,6 +33,9 @@ public sealed class WebAppSmokeTests(ServeLabWebFixture fixture)
             Assert.Equal("ServeLab", await page.TitleAsync());
             Assert.Equal("ServeLab", (await page.Locator("h1").InnerTextAsync()).Trim());
             Assert.Contains("never uploaded", await page.Locator("main").InnerTextAsync(), StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("baseline closest to the camera", await page.Locator("main").InnerTextAsync(), StringComparison.OrdinalIgnoreCase);
+            await page.GetByRole(AriaRole.Link, new() { Name = "Open Serve lab" }).ClickAsync();
+            await Assertions.Expect(page.Locator("#impact-speed")).ToContainTextAsync("km/h");
             Assert.False(await page.Locator("#blazor-error-ui").IsVisibleAsync());
 
             await page.GotoAsync($"{fixture.BaseUrl}/does-not-exist", new PageGotoOptions { WaitUntil = WaitUntilState.NetworkIdle });
