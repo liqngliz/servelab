@@ -90,15 +90,17 @@ public sealed class ServeLabParityE2ETests(ServeLabWebFixture fixture, ITestOutp
             await Assertions.Expect(blazorPage.Locator("#travel-bounce-weight")).ToHaveCountAsync(0);
             await Assertions.Expect(blazorPage.Locator("#video-results-title")).ToHaveCountAsync(0);
 
-            // Interactive checks: pin serve, switch surface, reset restores default 1 pin.
+            // Interactive checks: no automatic comparison serve; pin serve, switch surface, reset clears pins.
+            await Assertions.Expect(blazorPage.Locator("#pinRows")).ToContainTextAsync("No pinned serves yet.");
             await blazorPage.Locator("#pin").ClickAsync();
-            Assert.Equal(2, await blazorPage.Locator("#pinRows tr").CountAsync());
+            await Assertions.Expect(blazorPage.Locator("#pinRows tr")).ToHaveCountAsync(1);
+            await Assertions.Expect(blazorPage.Locator("#pinRows")).Not.ToContainTextAsync("No pinned serves yet.");
 
             await blazorPage.Locator("#surf button[data-s='clay']").ClickAsync();
             Assert.Equal("true", await blazorPage.Locator("#surf button[data-s='clay']").GetAttributeAsync("aria-pressed"));
 
             await blazorPage.Locator("#reset").ClickAsync();
-            Assert.Equal(1, await blazorPage.Locator("#pinRows tr").CountAsync());
+            await Assertions.Expect(blazorPage.Locator("#pinRows")).ToContainTextAsync("No pinned serves yet.");
 
             // Slow-serve regression check in Razor UI: 45 km/h, 0 rpm, 4.5 m inside, +-1.8 deg -> ~25.2 deg up, ~99% in, long 0%.
             await blazorPage.Locator("#kmh").FillAsync("45");

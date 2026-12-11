@@ -6,6 +6,7 @@
 @using ServeLab.Core.Physics
 @using ServeLab.Pipeline
 @inject IJSRuntime JS
+@implements IDisposable
 
 <PageTitle>Serve Lab - @ServeLabInfo.ProductName</PageTitle>
 
@@ -153,6 +154,8 @@
                     var rx = PhysicsConstants.XFarBaseline + _state.ReceiverBehindBaselineM;
                     var x1 = Math.Max(rx, PhysicsConstants.XFarBaseline) + 2.2;
                     var zTop = Math.Max(_state.ContactHeightM, _sol.Main.BouncePeakZ ?? 0.0);
+                    if (_sol.DisplayPath.Count > 0) zTop = Math.Max(zTop, _sol.DisplayPath.Max(p => p.Z));
+                    if (ZoneShown) zTop = Math.Max(zTop, _sol.Zone!.MaxInPathZ);
                     foreach (var pin in _pins) zTop = Math.Max(zTop, pin.ZMax);
                     zTop = Math.Max(zTop + 0.7, 2.6);
                     var gy = ch - 34.0;
@@ -174,11 +177,30 @@
                     <line x1="@F(Xc(PhysicsConstants.XFarBaseline))" x2="@F(Xc(PhysicsConstants.XFarBaseline))" y1="@F(gy)" y2="@F(gy + 6)" stroke="#fff" stroke-width="3" />
                     <rect x="@F(Xc(PhysicsConstants.XServiceLine) - 1)" y="@F(gy - 1)" width="2" height="1" fill="#fff" />
 
-                    @if (_sol.Window.IsFeasible && _sol.LowEdge?.Path is { Count: > 1 } loPath && _sol.HighEdge?.Path is { Count: > 1 } hiPath)
+                    @if (ZoneShown)
                     {
-                        var loPts = ServeLabSolver.DownsamplePath(loPath, 6);
-                        var hiPts = ServeLabSolver.DownsamplePath(hiPath, 6);
-                        <path d="@BuildFanPath(loPts, hiPts, Xc, Zc)" fill="rgba(214,242,58,.13)" />
+                        var zonePolys = BuildZonePolygons(_sol.Zone!, Xc, Zc);
+                        <g class="lab-zone-out" opacity=".34">
+                            @foreach (var poly in zonePolys.Out)
+                            {
+                                <polygon points="@poly" fill="#ff5a44" stroke="#ff5a44" stroke-width="1.2" stroke-linejoin="round" />
+                            }
+                        </g>
+                        <g class="lab-zone-in" opacity=".26">
+                            @foreach (var poly in zonePolys.In)
+                            {
+                                <polygon points="@poly" fill="#d6f23a" stroke="#d6f23a" stroke-width="1.2" stroke-linejoin="round" />
+                            }
+                        </g>
+                    }
+                    else
+                    {
+                        @if (_sol.Window.IsFeasible && _sol.LowEdge?.Path is { Count: > 1 } loPath && _sol.HighEdge?.Path is { Count: > 1 } hiPath)
+                        {
+                            var loPts = ServeLabSolver.DownsamplePath(loPath, 6);
+                            var hiPts = ServeLabSolver.DownsamplePath(hiPath, 6);
+                            <path d="@BuildFanPath(loPts, hiPts, Xc, Zc)" fill="rgba(214,242,58,.13)" />
+                        }
                     }
 
                     <line x1="@F(Xc(PhysicsConstants.XNet))" x2="@F(Xc(PhysicsConstants.XNet))" y1="@F(gy)" y2="@F(Zc(PhysicsConstants.NetHeightCentre))" stroke="#e9eef4" stroke-width="3" />
@@ -210,16 +232,51 @@
                         {
                             <circle cx="@F(Xc(_sol.Main.XLand.Value))" cy="@F(Zc(PhysicsConstants.Radius))" r="5" fill="none" stroke="var(--ball)" stroke-width="2" />
                         }
+                        var peakLabel = (X: 0.0, Y: 0.0, Has: false);
+                        var peakBox = (X0: 0.0, Y0: 0.0, X1: 0.0, Y1: 0.0, Has: false);
+                        @if (ZoneStats)
+                        {
+                            var zn = _sol.Zone!;
+                            var px0 = Xc(zn.PeakX!.Value.P10) - 6;
+                            var px1 = Xc(zn.PeakX!.Value.P90) + 6;
+                            var py0 = Zc(zn.PeakZ!.Value.P90) - 6;
+                            var py1 = Zc(zn.PeakZ!.Value.P10) + 6;
+                            var landNear = Xc(PhysicsConstants.XServiceLine - zn.LandingDepthInsideM!.Value.P90);
+                            var landFar = Xc(PhysicsConstants.XServiceLine - zn.LandingDepthInsideM!.Value.P10);
+                            <rect x="@F(landNear)" y="@F(gy - 2)" width="@F(Math.Max(2, landFar - landNear))" height="5" rx="2" fill="#d6f23a" data-testid="zone-landing" />
+                            <rect x="@F(px0)" y="@F(py0)" width="@F(px1 - px0)" height="@F(py1 - py0)" rx="6" fill="none" stroke="#fff" stroke-width="1.5" stroke-dasharray="5 4" data-testid="zone-peak" />
+                            peakLabel = (0.5 * (px0 + px1), py0 - 8, true);
+                            peakBox = (px0, py0, px1, py1, true);
+                            @SvgText(peakLabel.X, peakLabel.Y, $"peak {F2(zn.PeakZ!.Value.P10)}–{F2(zn.PeakZ!.Value.P90)} m")
+                            @if (zn.ReceiverZ is { } rz)
+                            {
+                                <rect x="@F(Xc(rx) - 4)" y="@F(Zc(rz.P90))" width="8" height="@F(Math.Max(2, Zc(rz.P10) - Zc(rz.P90)))" rx="3" fill="#d6f23a" opacity=".45" data-testid="zone-receiver" />
+                            }
+                        }
+                        else if (_sol.Main.BouncePeakZ is > 0.1 && _sol.Main.BouncePeakX.HasValue)
+                        {
+                            peakLabel = (Xc(_sol.Main.BouncePeakX.Value), Zc(_sol.Main.BouncePeakZ.Value) - 10, true);
+                            @SvgText(peakLabel.X, peakLabel.Y, $"peak {F2(_sol.Main.BouncePeakZ.Value)} m")
+                        }
                         @if (_sol.Main.BouncePeakZ is > 0.1 && _sol.Main.BouncePeakX.HasValue)
                         {
                             <circle cx="@F(Xc(_sol.Main.BouncePeakX.Value))" cy="@F(Zc(_sol.Main.BouncePeakZ.Value))" r="3.5" fill="#fff" />
-                            @SvgText(Xc(_sol.Main.BouncePeakX.Value), Zc(_sol.Main.BouncePeakZ.Value) - 10, $"peak {F2(_sol.Main.BouncePeakZ.Value)} m")
                         }
                         @if (_sol.Main.ZReceiver.HasValue)
                         {
                             var zr = _sol.Main.ZReceiver.Value;
+                            var rxLabel = ZoneStats && _sol.Zone!.ReceiverZ is { } rzs ? $"{F2(rzs.P10)}–{F2(rzs.P90)} m" : $"{F2(zr)} m";
+                            var rxLabelY = Zc(zr) + (zr > 1.4 ? 18 : -12);
+                            // Push the receiver label down when the receiver dot is close to the bounce-peak label.
+                            // Also push it when the label (right-aligned left of the receiver line) would cover the peak box.
+                            var rxLabelX1 = Xc(rx) - 8;
+                            var rxLabelX0 = rxLabelX1 - 7.5 * rxLabel.Length;
+                            var coversBox = peakBox.Has && rxLabelX0 < peakBox.X1 && rxLabelX1 > peakBox.X0
+                                            && rxLabelY - 14 < peakBox.Y1 && rxLabelY + 4 > peakBox.Y0;
+                            if ((peakLabel.Has && double.Hypot(Xc(rx) - peakLabel.X, Zc(zr) - peakLabel.Y) < 40) || coversBox)
+                                rxLabelY += 26;
                             <circle cx="@F(Xc(rx))" cy="@F(Zc(zr))" r="4" fill="var(--ball)" />
-                            @SvgText(Xc(rx) - 8, Zc(zr) + (zr > 1.4 ? 18 : -12), $"{F2(zr)} m", "end")
+                            @SvgText(Xc(rx) - 8, rxLabelY, rxLabel, "end")
                         }
                     }
                     else
@@ -231,6 +288,10 @@
                 </svg>
                 <span class="@BadgeClass" id="badge">@BadgeText</span>
             </div>
+            @if (ZoneShown)
+            {
+                <p class="lab-sub lab-zone-caption" id="zoneCaption">@ZoneCaption</p>
+            }
 
             <div class="lab-sticky" id="sticky">
                 <span>@Pct(_sol.Odds.PIn) in</span>
@@ -253,11 +314,19 @@
                     <div class="k">Bounce peak</div>
                     <div class="num" id="rPk">@(!_sol.HitsNet && _sol.Main.BouncePeakZ.HasValue ? $"{F2(_sol.Main.BouncePeakZ.Value)} m" : "–")</div>
                     <div class="s" id="rPkX">@BouncePeakPositionText</div>
+                    @if (ZoneStats)
+                    {
+                        <div class="s" id="rPkS">@PeakScatterText</div>
+                    }
                 </div>
                 <div>
                     <div class="k">At the receiver</div>
                     <div class="num" id="rRx">@(!_sol.HitsNet && _sol.Main.ZReceiver.HasValue ? $"{F2(_sol.Main.ZReceiver.Value)} m" : "–")</div>
                     <div class="s" id="rRxT">@ReceiverDetailText</div>
+                    @if (ZoneStats)
+                    {
+                        <div class="s" id="rRxS">@ReceiverScatterText</div>
+                    }
                 </div>
             </div>
 
@@ -442,6 +511,7 @@
                     <label for="sig">Your aim scatter <output id="oSig">±@F2(_state.AimScatterDeg)°</output></label>
                     <input type="range" id="sig" min="0.25" max="3" step="0.05" value="@F(_state.AimScatterDeg)" @oninput="OnScatterInput" />
                     <small>Launch-angle scatter only (ball-speed spread not modelled yet — high in-rates on very slow serves are optimistic). About ±1° steady, ±1.5° normal, ±2° shaky.</small>
+                    <label class="lab-tog-one"><input type="checkbox" id="showZone" checked="@_state.ShowScatterZone" @onchange="OnShowZoneChange" />Show scatter zone</label>
                 </div>
             </fieldset>
 
@@ -453,8 +523,15 @@
                 </div>
                 <div class="lab-ctl">
                     <label for="rpm">Spin <output id="oRpm">@F0(_state.SpinRpm) rpm</output></label>
-                    <input type="range" id="rpm" min="-1500" max="5000" step="50" value="@F(_state.SpinRpm)" @oninput="OnSpinInput" />
-                    <small>Positive is topspin (brushing up), negative is backspin. Rec players: up to about 1800; tour kick serves: 3000 to 4300.</small>
+                    <div class="lab-row lab-spin-row">
+                        <input type="range" id="rpm" min="-3000" max="10000" step="50" value="@F(_state.SpinRpm)" @oninput="OnSpinInput" />
+                        <label class="lab-exact">Exact <input type="number" id="rpmExact" min="-5000" max="15000" step="50" value="@F0(_state.SpinRpm)" @onchange="OnSpinExactChange" /></label>
+                    </div>
+                    @if (Math.Abs(_state.SpinRpm) > 4500)
+                    {
+                        <small class="lab-spin-note" id="spinNote">Beyond measured serves: the lift model is extrapolated here.</small>
+                    }
+                    <small>Positive is topspin (brushing up), negative is backspin. Rec players: up to about 1800 rpm; tour kick serves: 3000 to 4300.</small>
                 </div>
             </fieldset>
 
@@ -506,6 +583,10 @@
     private const string StorageKey = "servelab";
     private const int MinLabSpeed = 40;
     private const int MaxLabSpeed = 250;
+    private const int MinExactSpin = -5000;
+    private const int MaxExactSpin = 15000;
+    private const int SweepDebounceMs = 180;
+    private CancellationTokenSource? _sweepCts;
 
     [Parameter] public ServeMeasurement? VideoServe { get; set; }
     [Parameter] public VideoMetadata? SourceVideo { get; set; }
@@ -561,7 +642,7 @@
         {
             SpeedKmh = FitControl(measurement.SpeedKmh * speedFraction, manual.SpeedKmh, MinLabSpeed, MaxLabSpeed),
             ContactHeightM = FitControl(measurement.ContactHeightM, manual.ContactHeightM, 1.8, 3.3),
-            SpinRpm = FitControl(measurement.TopspinRpm, manual.SpinRpm, -1500, 5000),
+            SpinRpm = FitControl(measurement.TopspinRpm, manual.SpinRpm, MinExactSpin, MaxExactSpin),
             DepthInsideServiceLineM = FitControl(depth, manual.DepthInsideServiceLineM, 0, 6)
         };
     }
@@ -602,11 +683,6 @@
     private void Boot(ServeLabState startState)
     {
         _pins.Clear();
-        var flatState = ServeLabSolver.ApplyPreset(ServeLabState.Default, ServeLabSolver.Presets[0]);
-        _state = flatState;
-        _sol = ServeLabSolver.Solve(_state);
-        PinCurrent("Your flat 1st (120 km/h)");
-
         _state = startState;
         Recompute(recomputeSweep: true);
     }
@@ -687,8 +763,37 @@
     private async Task UpdateStateAsync(ServeLabState next, bool recomputeSweep)
     {
         _state = next;
-        Recompute(recomputeSweep);
+        Recompute(recomputeSweep: false);
+        if (recomputeSweep)
+            ScheduleSweep();
         await SaveAsync();
+    }
+
+    // The "stand further back" sweep runs 180 ms after the last input.
+    private async void ScheduleSweep()
+    {
+        _sweepCts?.Cancel();
+        var cts = _sweepCts = new CancellationTokenSource();
+        try
+        {
+            await Task.Delay(SweepDebounceMs, cts.Token);
+        }
+        catch (TaskCanceledException)
+        {
+            return;
+        }
+        _sweep = ServeLabSolver.ComputeStandingBackSweep(_state, _sol.Window);
+        StateHasChanged();
+    }
+
+    public void Dispose() => _sweepCts?.Cancel();
+
+    private Task OnShowZoneChange(ChangeEventArgs e) => UpdateStateAsync(_state with { ShowScatterZone = e.Value is true }, recomputeSweep: false);
+
+    private Task OnSpinExactChange(ChangeEventArgs e)
+    {
+        var rpm = Math.Clamp(Math.Round(ParseDouble(e, _state.SpinRpm)), MinExactSpin, MaxExactSpin);
+        return UpdateStateAsync(_state with { SpinRpm = rpm }, recomputeSweep: true);
     }
 
     private Task OnDepthInput(ChangeEventArgs e) => UpdateStateAsync(_state with { DepthInsideServiceLineM = ParseDouble(e, _state.DepthInsideServiceLineM) }, recomputeSweep: false);
@@ -793,6 +898,117 @@
         _sol.Window.IsFeasible
             ? $"{Pct(_sol.Odds.PIn)} in, a {F1(_sol.Window.WidthDeg)}° window"
             : "No angle lands in";
+
+    private bool ZoneShown => _state.ShowScatterZone && _sol.Zone is not null;
+    private bool ZoneStats => ZoneShown && _sol.Zone!.InCount >= 3;
+
+    private string ZoneCaption
+    {
+        get
+        {
+            var sigma = $"±{F2(_state.AimScatterDeg)}°";
+            var head = $"Shaded zones: where your serves fly with {sigma} aim scatter. Yellow goes in and carries on to the receiver, red goes into the net or long.";
+            if (!ZoneStats || _sol.Zone!.LandingDepthInsideM is not { } land)
+                return $"{head} Too few serves go in to show a reception zone.";
+            return $"{head} Yellow bar on the court: where the middle 80% of in-serves land ({F2(land.P10)}–{F2(land.P90)} m inside the line). Dashed box: their bounce peaks. Bar at the receiver: their height there.";
+        }
+    }
+
+    private string PeakScatterText
+    {
+        get
+        {
+            var zn = _sol.Zone!;
+            if (zn.PeakZ is not { } pz || zn.PeakX is not { } px) return string.Empty;
+            // Distance inside the far baseline (negative = behind), smallest first.
+            var a = PhysicsConstants.XFarBaseline - px.P90;
+            var b = PhysicsConstants.XFarBaseline - px.P10;
+            string where;
+            if (a >= 0 && b >= 0) where = $"{F1(Math.Min(a, b))}–{F1(Math.Max(a, b))} m inside baseline";
+            else if (a < 0 && b < 0) where = $"{F1(Math.Min(-a, -b))}–{F1(Math.Max(-a, -b))} m behind baseline";
+            else where = $"{F1(-Math.Min(a, b))} m behind to {F1(Math.Max(a, b))} m inside baseline";
+            return $"Scatter: {F2(pz.P10)}–{F2(pz.P90)} m high, {where}";
+        }
+    }
+
+    private string ReceiverScatterText
+    {
+        get
+        {
+            var zn = _sol.Zone!;
+            var twice = zn.InCount > 0 && zn.DoubleBounceCount > 0
+                ? $"{Pct((double)zn.DoubleBounceCount / zn.InCount)} bounce twice first"
+                : null;
+            if (zn.ReceiverZ is not { } rz || zn.ReceiverT is not { } rt)
+                return twice is null ? string.Empty : $"Scatter: {twice}";
+            return $"Scatter: {F2(rz.P10)}–{F2(rz.P90)} m, {F2(rt.P10)}–{F2(rt.P90)} s{(twice is null ? "" : $"; {twice}")}";
+        }
+    }
+
+    /// <summary>
+    /// Zone polygons: ribbons between neighbouring serves of one class (window edges split class changes) and,
+    /// for neighbouring in serves, the triangle under their two bounces.
+    /// </summary>
+    private static (List<string> Out, List<string> In) BuildZonePolygons(ServeScatterZone zone, Func<double, double> xc, Func<double, double> zc)
+    {
+        var outPolys = new List<string>();
+        var inPolys = new List<string>();
+        var chain = zone.Chain();
+        for (var i = 0; i + 1 < chain.Count; i++)
+        {
+            var a = chain[i];
+            var b = chain[i + 1];
+            if (a.UpperClass != b.LowerClass || a.UpperPath.Count < 2 || b.LowerPath.Count < 2)
+                continue;
+            var ribbon = PolygonPoints(a.UpperPath.Concat(b.LowerPath.Reverse()), xc, zc);
+            (a.UpperClass == ZoneClass.In ? inPolys : outPolys).Add(ribbon);
+            if (a.UpperClass == ZoneClass.In && BounceGap(a.UpperPath, b.LowerPath) is { } gap)
+                inPolys.Add(PolygonPoints(gap, xc, zc));
+        }
+        return (outPolys, inPolys);
+    }
+
+    private static IReadOnlyList<Vec3>? BounceGap(IReadOnlyList<Vec3> p, IReadOnlyList<Vec3> q)
+    {
+        static int BounceIndex(IReadOnlyList<Vec3> path)
+        {
+            for (var i = 1; i < path.Count; i++)
+                if (path[i].Z <= PhysicsConstants.Radius + 1e-4) return i;
+            return -1;
+        }
+
+        var ip = BounceIndex(p);
+        var iq = BounceIndex(q);
+        if (ip < 0 || iq < 0) return null;
+        var (s, si, l, li) = p[ip].X <= q[iq].X ? (p, ip, q, iq) : (q, iq, p, ip);
+        var xs = s[si].X;
+        var xl = l[li].X;
+        var poly = new List<Vec3>();
+        // Shorter serve from its bounce to just past the longer serve's bounce.
+        for (var i = si; i < s.Count; i++)
+        {
+            poly.Add(s[i]);
+            if (s[i].X > xl) break;
+        }
+        // Longer serve's incoming path, forward, from just before the shorter bounce down to its own bounce.
+        var start = li;
+        while (start > 0 && l[start - 1].X >= xs) start--;
+        if (start > 0) start--;
+        for (var i = start; i <= li; i++)
+            poly.Add(l[i]);
+        return poly.Count >= 3 ? poly : null;
+    }
+
+    private static string PolygonPoints(IEnumerable<Vec3> pts, Func<double, double> xc, Func<double, double> zc)
+    {
+        var sb = new StringBuilder();
+        foreach (var p in pts)
+        {
+            if (sb.Length > 0) sb.Append(' ');
+            sb.Append(F(xc(p.X))).Append(',').Append(F(zc(p.Z)));
+        }
+        return sb.ToString();
+    }
 
     private string BouncePeakPositionText
     {

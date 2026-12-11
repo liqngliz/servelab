@@ -18,7 +18,8 @@ public sealed record ServeLabState(
     string SurfaceKey,
     bool EnableGravity,
     bool EnableDrag,
-    bool EnableMagnus)
+    bool EnableMagnus,
+    bool ShowScatterZone = true)
 {
     public static readonly ServeLabState Default = new(
         ContactHeightM: 2.35,
@@ -51,7 +52,8 @@ public sealed record ServeLabSolution(
     double NetClearanceM,
     IReadOnlyList<Vec3> DisplayPath,
     double? TravelSpeedKmh = null,
-    double? BounceSpeedKmh = null);
+    double? BounceSpeedKmh = null,
+    ServeScatterZone? Zone = null);
 
 public static class ServeLabSolver
 {
@@ -162,7 +164,8 @@ public static class ServeLabSolver
             NetClearanceM: clearance,
             DisplayPath: displayPath,
             TravelSpeedKmh: travelSpeedKmh,
-            BounceSpeedKmh: bounceSpeedKmh);
+            BounceSpeedKmh: bounceSpeedKmh,
+            Zone: state.ShowScatterZone ? ServeLabScatter.Compute(state, window, aimDeg) : null);
     }
 
     private static double? ComputeTravelSpeedKmh(SimulationResult simulation, double dt)

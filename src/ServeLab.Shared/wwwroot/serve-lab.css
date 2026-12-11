@@ -571,3 +571,41 @@
     color: var(--ink);
     font-weight: 600;
 }
+
+.lab-ctl label.lab-tog-one {
+    display: flex;
+    justify-content: flex-start;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+    font-size: 14px;
+}
+
+.lab-spin-row {
+    gap: 10px;
+    align-items: center;
+}
+
+.lab-spin-row input[type="range"] {
+    flex: 1;
+}
+
+.lab-exact {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    white-space: nowrap;
+}
+
+.lab-exact input {
+    width: 84px;
+}
+
+.lab-spin-note {
+    color: #ffb347;
+}
+
+.lab-zone-caption {
+    margin: 8px 2px 0;
+}

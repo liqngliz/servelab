@@ -37,5 +37,5 @@ jobs:
       - name: Browser smoke tests
         run: >
           dotnet test tests/ServeLab.E2E --no-build -c Debug
-          --filter "FullyQualifiedName~WebAppSmokeTests|FullyQualifiedName~ServeLabParityE2ETests"
+          --filter "FullyQualifiedName~WebAppSmokeTests|FullyQualifiedName~ServeLabParityE2ETests|FullyQualifiedName~ServeLabScatterZoneE2ETests"
           --logger "console;verbosity=normal"

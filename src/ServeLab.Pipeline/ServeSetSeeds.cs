@@ -35,7 +35,7 @@ public sealed record ServeSetSeed(
         return state with
         {
             SpeedKmh = Fit(SpeedKmh * speedFraction, state.SpeedKmh, 40, 250),
-            SpinRpm = Fit(TopspinRpm, state.SpinRpm, -1500, 5000),
+            SpinRpm = Fit(TopspinRpm, state.SpinRpm, -5000, 15000),
             ContactHeightM = Fit(ContactHeightM, state.ContactHeightM, 1.8, 3.3),
             DepthInsideServiceLineM = Fit(DepthInsideServiceLineM, state.DepthInsideServiceLineM, 0, 6),
             AimScatterDeg = Fit(AimScatterDeg, state.AimScatterDeg, 0.25, 3)
