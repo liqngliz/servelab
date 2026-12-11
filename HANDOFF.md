@@ -53,7 +53,7 @@ C# does all analysis logic. A thin JavaScript layer does only the two jobs the b
   Without WebGPU, inference falls back to the WebAssembly backend (measured ~25× slower single-threaded on desktop Chrome).
 - **Minimum device requirements (updated after Milestone 1 speed test with `WASB-SBDT` FP32 ONNX):**
   - **Hard browser floor:** WebCodecs (`VideoDecoder`), Web Audio, Web Workers, WebAssembly SIMD, IndexedDB (`Chrome/Edge 113+`, `Safari 26+`, `Firefox desktop 130+`).
-  - **Full sessions (10+ min videos):** WebGPU-capable device with ≥ 4 GB RAM (≥ 6 GB for 4K/long sessions) — desktop/laptop with WebGPU, or mid-range 2022+ phone (e.g. iPhone 13+ / Safari 26, Android Snapdragon 7+ Gen 2 / 8 Gen 1+ / Tensor G2+ on Chrome 113+).
+  - **Full sessions (10+ min videos):** WebGPU-capable device with ≥ 4 GB RAM (≥ 6 GB for 4K/long sessions): desktop/laptop with WebGPU, or mid-range 2022+ phone (e.g. iPhone 13+ / Safari 26, Android Snapdragon 7+ Gen 2 / 8 Gen 1+ / Tensor G2+ on Chrome 113+).
   - **Lower-end or non-WebGPU devices (e.g. Fairphone 4 class, Firefox desktop WASM fallback):** recommend **short clips** (individual serves or 1–2 min baskets of a few serves) or analysing on a desktop browser; show an upfront pre-flight advisory when WebGPU is absent or a long video is picked on a constrained device.
   - **Future levers to lower the hardware floor:** FP16 WebGPU export of `wasb_tennis.onnx`, and optional multi-threaded WASM (`COOP`/`COEP` headers) + INT8 quantization.
 - **MAUI (wishlist):** .NET runs natively in `BlazorWebView`. Same interfaces, implemented with platform decoders (MediaCodec / AVFoundation) and the native ONNX Runtime.
@@ -138,7 +138,7 @@ Reference implementations are in `reference/`:
 
 Reserve the supplied `servelab-data` clips for validation.
 
-Input: one uploaded tennis video from any phone or camera: a basket of serves, a full match, or an edited highlight video, filmed from behind the server (step 10). No separate practice/match modes: one serve detector (step 3) handles all of them. Video quality baseline is 1080p30 (4K30 and 1080p60 are common upgrades); full 10+ min sessions target mid-range WebGPU phones or desktop, while lower-end/non-WebGPU devices are guided to short clips (section 1).
+Input: one uploaded tennis video from any phone or camera. Main case: 5–10 serves in a row of the same serve, to seed Serve Lab (section 4). Also: a basket of serves, a full match, or an edited highlight video, filmed from behind the server (step 10). No separate practice/match modes: one serve detector (step 3) handles all of them. Video quality baseline is 1080p30 (4K30 and 1080p60 are common upgrades); full 10+ min sessions target mid-range WebGPU phones or desktop, while lower-end/non-WebGPU devices are guided to short clips (section 1).
 
 All steps run on the user's device (section 1): C# for logic, the JS layer for decoding and inference.
 
@@ -224,6 +224,7 @@ All steps run on the user's device (section 1): C# for logic, the JS layer for d
 
 - **Video flow** (the user picks a video; nothing is uploaded):
   - **filming guide** with a diagram, shown before the user picks a video. It asks for:
+    - 5–10 serves in a row, all the same serve (same type, aiming at the same target), for the Serve Lab starting values (owner decision, 10 Dec 2026);
     - camera behind the server, 1–4 m behind the baseline, slightly off-centre;
     - a tripod at 1.2–1.7 m, or higher behind the server (stand, balcony, fence mount) up to about 3.5 m;
     - the server, the near court and the far service boxes in frame (section 3, step 10);
@@ -245,15 +246,15 @@ All steps run on the user's device (section 1): C# for logic, the JS layer for d
   - presets;
   - reset.
 
-  **After an upload,** Serve Lab opens with the user's measured values, all editable:
+  **After an upload** of 5–10 serves of the same serve, Serve Lab opens with the user's measured values, all editable. Purpose: put the player in the right speed range (for example 80–100, 100–120 or 170–200 km/h), not an exact reading. Use medians, after dropping serves the user removed in serve review and serves whose speed is more than 30% from the median of the others:
 
   | Control | Starting value |
   |---|---|
-  | Ball speed | mean |
-  | Spin | mean topspin component (lab is 2D, sidespin dropped); marked rough on low-quality uploads (section 3, step 12) |
-  | Contact height | mean |
-  | Target (landing depth inside the service line) | mean over serves that cleared the net |
-  | Aim scatter | σ_true (section 3, step 11); marked uncertain under 25 serves |
+  | Ball speed | median |
+  | Spin | median topspin component (lab is 2D, sidespin dropped); marked rough on low-quality uploads (section 3, step 12) |
+  | Contact height | median |
+  | Target (landing depth inside the service line) | median over serves that cleared the net |
+  | Aim scatter | σ_true (section 3, step 11); with 5–10 serves always marked uncertain (needs about 25 or more) |
 
   - Values per serve type (section 3, step 11), switchable.
   - Other controls: Serve Lab defaults.
@@ -301,9 +302,14 @@ Two local video sets, plus code-level physics tests. Both sets live outside Git 
 - Run blind: neutral IDs, index kept out of the pipeline until scoring (procedure in validation/README.md).
 - Report how many serves were processed and how many have a usable reference for each metric; tracking coverage and failures by recording group.
 - Starting targets:
-  - speed within ±8 km/h of the index for at least 80% of comparable serves;
+  - speed, release target (owner decision, 10 Dec 2026): within ±15% of the index for at least 80% of serves with a usable reference, and no serve off by more than 30%. Purpose: place a player in a speed range (80–100, 100–120, pro 170–200 km/h);
+  - speed, goal: within ±8 km/h for at least 80% (needed for the speed/spin recommendations; revisit after the radar check in the label audit);
+  - serves the fit gives no speed count as misses, not as excluded; a fitted net impact is compared on its net-impact speed (owner decision, 11 Dec 2026);
+  - targets cover near-end serves; far-end serves are reported without a target;
+  - references: `serve_index.csv` plus the owner-approved label-audit overlay `servelab-data/label-audit/corrections.csv` (per-clip visual contact times, single-clip fixes, two missing full-video serves);
+  - report, without a target yet, the Serve Lab seeding case: consecutive serves by one server from one recording in sets of 5–10, set median speed vs set median reference;
   - at least 90% in/fault agreement;
-  - median bounce-position difference at most 0.5 m on serves with an indexed bounce.
+  - median bounce-position difference at most 0.75 m on serves with an indexed bounce (owner decision, 11 Dec 2026: bounce feeds landing scatter and Serve Lab seeding, not close line calls). Practice reference depths are moved 0.45 m toward the net and practice net faults set to 0.00 m (label audit: practice labels read 0.45 m too deep); report each set's median landing point against the reference, without a target.
 
 ### Full videos: slicing into serves, then end-to-end
 
@@ -389,7 +395,7 @@ Add about ±200–300 rpm of model uncertainty to spin unless the lift coefficie
 
 1. **Web solution skeleton, validation TDD harness, browser speed test, Core physics port, and Serve Lab** (no MAUI):
    - **Solution skeleton + pipeline contracts:** all 7 projects from section 1 (`ServeLab.Core`, `ServeLab.Pipeline`, `ServeLab.Shared`, `ServeLab.Web`, `ServeLab.Core.Tests`, `ServeLab.Validation`, `ServeLab.E2E`), pipeline interfaces (`IVideoSource`, `IAudioSource`, `IServeDetector`, `IBallDetector`, `ICourtDetector`, `IPoseDetector`) and a stub pipeline, with `RunAOTCompilation=true` in Release for `ServeLab.Web`.
-   - **Validation and benchmark harness ahead of the pipeline (`ServeLab.Validation`, TDD):** moved forward from milestone 2 so video-splitting and per-serve measurement targets from section 5 are fixed in code before CV/ML work begins — blind dataset verification, neutral-ID staging outside Git, FFmpeg 7-preset converter cached outside Git (`servelab-data/converted/<preset>/`), full-video serve-splitting and clip-measurement scorers with section 5 target thresholds, scorer self-tests, and a red-baseline run against the stub pipeline.
+   - **Validation and benchmark harness ahead of the pipeline (`ServeLab.Validation`, TDD):** moved forward from milestone 2 so video-splitting and per-serve measurement targets from section 5 are fixed in code before CV/ML work begins: blind dataset verification, neutral-ID staging outside Git, FFmpeg 7-preset converter cached outside Git (`servelab-data/converted/<preset>/`), full-video serve-splitting and clip-measurement scorers with section 5 target thresholds, scorer self-tests, and a red-baseline run against the stub pipeline.
    - **Browser speed test:** decode a 1080p30 clip (reusing the `h264-1080p30` preset) with WebCodecs and run the approved ball detector (`nttcom/WASB-SBDT` MIT, exported to `wasb_tennis.onnx`) through onnxruntime-web, with WebGPU and WebAssembly backends. Desktop Chrome baseline measured on Apple M4 Pro (Chrome 158): decode `1.19 ms/frame`, WebGPU `14.74 ms/frame` (`32–61 s` estimated for 10-min video after serve detection), 1-thread WASM `372.90 ms/frame` (`11–22 min` estimated), AOT C# simulation `0.626 ms/serve`, window bisection `13.860 ms/window`. Real phone runs are deferred; minimum requirements updated in section 1 (mid-range WebGPU phone for full sessions, short clips recommended for lower-end/non-WebGPU devices).
    - **Core physics port:** port `reference/serve_sim.py` into `ServeLab.Core`, pass all 7 `reference/reference_vectors.json` cases, and time one full serve simulation and one window bisection in AOT-compiled C# (full physics fit timed in milestone 3).
    - **Serve Lab:** port `reference/serve_lab.html` into `ServeLab.Shared` hosted in `ServeLab.Web` backed by `ServeLab.Core`, verified against `reference/serve_lab.html` via `ServeLab.E2E`.
@@ -402,6 +408,8 @@ Add about ±200–300 rpm of model uncertainty to spin unless the lift coefficie
    - pose;
    - audio gating;
    - the fit (and AOT timing of one full physics fit).
+
+   Status (11 Dec 2026): done and merged to main. Near-end release targets met on clips and full videos: speed within ±15% 57/70 and 58/70, none over 30%, in/fault 67/72 and 65/72, median bounce 0.60 m and 0.56 m; detection TP 72, FP 2, FN 0. One full physics fit in Release AOT (Chrome, Apple M4 Pro): 37.8 ms/fit (495 ms in the Debug interpreter). CalTennis (CC BY-NC 4.0, internal validation and demo only, outside Git): 30 fps copy vs 60 fps on 24 paired serves, median per-serve speed difference 2–3%, set median shift under 2 km/h.
 
    Run the full-video detection test first, as soon as detection produces serve windows. Run the serve clips, then the full videos end-to-end, as soon as the pipeline produces speeds and bounce points. Use the results to identify where tracking or the fit needs improvement.
 4. **Web video flow,** results, session stats, quality score, privacy basics; extend `ServeLab.E2E` (Playwright, created in milestone 1) to run both video sets and all presets end-to-end in the browser.
