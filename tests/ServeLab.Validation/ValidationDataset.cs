@@ -15,7 +15,8 @@ public sealed record ValidationPaths(
     string BlindStagingRoot,
     string DetectorCacheRoot,
     string WasbOnnxModelPath,
-    string MoveNetOnnxModelPath)
+    string MoveNetOnnxModelPath,
+    string CorrectionsCsvPath)
 {
     public static ValidationPaths Discover()
     {
@@ -44,7 +45,8 @@ public sealed record ValidationPaths(
             BlindStagingRoot: Path.Combine(dataRoot, "blind-staging"),
             DetectorCacheRoot: Path.Combine(dataRoot, "cache"),
             WasbOnnxModelPath: Path.Combine(dataRoot, "models", "wasb_tennis.onnx"),
-            MoveNetOnnxModelPath: Path.Combine(dataRoot, "models", "movenet_multipose_lightning.onnx"));
+            MoveNetOnnxModelPath: Path.Combine(dataRoot, "models", "movenet_multipose_lightning.onnx"),
+            CorrectionsCsvPath: Path.Combine(dataRoot, "label-audit", "corrections.csv"));
     }
 }
 
@@ -68,12 +70,13 @@ public sealed record ServeIndexRow(
     string Detail,
     double? BounceFromNetM,
     double? BounceFromCentreM,
-    string Notes)
+    string Notes,
+    bool SpeedExcludedByAudit = false)
 {
     public double ClipRelativeContactSeconds => ContactSeconds - ClipStartSeconds;
 
-    // HANDOFF.md section 5: two speeds are flagged as doubtful in the index notes.
-    public bool IsSpeedDoubtful => Notes.Contains("speed far ", StringComparison.OrdinalIgnoreCase);
+    // HANDOFF.md section 5: two speeds are flagged as doubtful in the index notes (plus audit exclusions).
+    public bool IsSpeedDoubtful => Notes.Contains("speed far ", StringComparison.OrdinalIgnoreCase) || SpeedExcludedByAudit;
 
     public bool HasBouncePosition => BounceFromNetM.HasValue && BounceFromCentreM.HasValue;
 }
@@ -136,6 +139,102 @@ public static class ValidationDataset
                 BounceFromNetM: ParseNullableDouble(r["bounce_from_net_m"]),
                 BounceFromCentreM: ParseNullableDouble(r["bounce_from_centre_m"]),
                 Notes: r["notes"].Trim()));
+        }
+
+        return rows;
+    }
+
+    public static IReadOnlyList<ServeIndexRow> LoadServeIndexWithCorrections(string csvPath, string? correctionsCsvPath)
+    {
+        var rows = LoadServeIndex(csvPath).ToList();
+        if (string.IsNullOrWhiteSpace(correctionsCsvPath) || !File.Exists(correctionsCsvPath))
+            return rows;
+
+        var byClipId = rows.Select((row, idx) => (row.ClipId, idx)).ToDictionary(x => x.ClipId, x => x.idx, StringComparer.OrdinalIgnoreCase);
+        foreach (var c in ParseCsv(correctionsCsvPath))
+        {
+            if (!string.Equals(c["target_file"].Trim(), "serve_index.csv", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var clipId = c["clip_id"].Trim();
+            if (!byClipId.TryGetValue(clipId, out var idx))
+                continue;
+
+            var row = rows[idx];
+            var field = c["field"].Trim();
+            var value = c["corrected_value"].Trim();
+            rows[idx] = field switch
+            {
+                "contact_s" => row with { ContactSeconds = ParseDouble(value) },
+                "server_end" => row with { ServerEnd = ParseCourtEnd(value) },
+                "bounce_from_net_m" => row with { BounceFromNetM = ParseNullableDouble(value) },
+                "bounce_from_centre_m" => row with { BounceFromCentreM = ParseNullableDouble(value) },
+                "speed_scoring_status" when string.Equals(value, "exclude_from_speed_scoring", StringComparison.OrdinalIgnoreCase) =>
+                    row with { SpeedExcludedByAudit = true },
+                "result_confirmed" when value.StartsWith("IN", StringComparison.OrdinalIgnoreCase) =>
+                    row with { Result = ServeResult.In },
+                _ => row
+            };
+        }
+
+        return rows;
+    }
+
+    public static IReadOnlyList<ShotTimeRow> LoadShotTimesWithCorrections(string csvPath, string? correctionsCsvPath)
+    {
+        var rows = LoadShotTimes(csvPath).ToList();
+        if (string.IsNullOrWhiteSpace(correctionsCsvPath) || !File.Exists(correctionsCsvPath))
+            return rows;
+
+        var byClipId = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < rows.Count; i++)
+        {
+            if (!string.IsNullOrWhiteSpace(rows[i].ClipId))
+                byClipId[rows[i].ClipId!] = i;
+        }
+
+        foreach (var c in ParseCsv(correctionsCsvPath))
+        {
+            if (!string.Equals(c["target_file"].Trim(), "serve_shot_times.csv", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var field = c["field"].Trim();
+            var value = c["corrected_value"].Trim();
+            if (string.Equals(field, "add_serve_row", StringComparison.OrdinalIgnoreCase))
+            {
+                var kv = value.Split(';', StringSplitOptions.RemoveEmptyEntries)
+                    .Select(part => part.Split('=', 2))
+                    .Where(parts => parts.Length == 2)
+                    .ToDictionary(parts => parts[0].Trim(), parts => parts[1].Trim(), StringComparer.OrdinalIgnoreCase);
+
+                var contact = ParseDouble(kv["contact_s"]);
+                rows.Add(new ShotTimeRow(
+                    VideoFileName: kv["video"],
+                    Shot: kv.GetValueOrDefault("shot", "Serve"),
+                    CardTimeSeconds: contact,
+                    ContactSeconds: contact,
+                    ServeWindowStartSeconds: Math.Max(0.0, contact - 1.5),
+                    ServeWindowEndSeconds: contact + 1.3,
+                    ClipId: null,
+                    ServeType: string.Empty,
+                    Result: ServeResult.Unknown,
+                    Detail: string.Empty,
+                    Server: kv.GetValueOrDefault("server", string.Empty),
+                    ServerEnd: ParseCourtEnd(kv.GetValueOrDefault("server_end", string.Empty)),
+                    ServeNumber: ParseServeNumber(kv.GetValueOrDefault("first_or_second", string.Empty))));
+                continue;
+            }
+
+            var clipId = c["clip_id"].Trim();
+            if (!byClipId.TryGetValue(clipId, out var idx))
+                continue;
+
+            var row = rows[idx];
+            rows[idx] = field switch
+            {
+                "contact_s" => row with { ContactSeconds = ParseDouble(value) },
+                "server_end" => row with { ServerEnd = ParseCourtEnd(value) },
+                _ => row
+            };
         }
 
         return rows;

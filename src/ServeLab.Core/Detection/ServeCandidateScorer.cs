@@ -841,12 +841,23 @@ public static class ServeCandidateScorer
             if (post.Count < 3)
                 continue;
 
-            // Reject teleport-into-static-blob artifacts where step 0 is a massive jump followed by near-stationary frames.
+            // Reject teleport-into-static-blob artifacts where a single huge jump dominates the entire track
+            // (allow a fast 200+ km/h first step when the remaining track still covers real flight distance).
             var stepSpeeds = new double[post.Count - 1];
+            var totalStepPath = 0.0;
+            var maxStepDist = 0.0;
+            var maxStepIdx = 0;
             for (var k = 1; k < post.Count; k++)
             {
                 var sdt = Math.Max(0.015, post[k].TimestampSeconds - post[k - 1].TimestampSeconds);
-                stepSpeeds[k - 1] = double.Hypot(post[k].X - post[k - 1].X, post[k].Y - post[k - 1].Y) / sdt;
+                var sd = double.Hypot(post[k].X - post[k - 1].X, post[k].Y - post[k - 1].Y);
+                stepSpeeds[k - 1] = sd / sdt;
+                totalStepPath += sd;
+                if (sd > maxStepDist)
+                {
+                    maxStepDist = sd;
+                    maxStepIdx = k - 1;
+                }
             }
             var restMaxSpeed = 0.0;
             for (var k = 1; k < stepSpeeds.Length; k++)
@@ -856,6 +867,14 @@ public static class ServeCandidateScorer
             }
             if (stepSpeeds[0] > Math.Max(diag * 0.65, restMaxSpeed * 3.8))
                 continue;
+            var maxDominance = post.Count >= 4 ? 0.72 : 0.85;
+            if (maxStepDist > diag * 0.08 && totalStepPath > 1.0)
+            {
+                if (maxStepIdx > 0 && maxStepDist > totalStepPath * maxDominance)
+                    continue;
+                if (maxStepIdx == 0 && totalStepPath - maxStepDist < diag * 0.025 && maxStepDist > totalStepPath * 0.78)
+                    continue;
+            }
 
             var flightDur = post[^1].TimestampSeconds - post[0].TimestampSeconds;
             if (flightDur < 0.08)
@@ -1032,6 +1051,7 @@ public static class ServeCandidateScorer
             .Where(c => c.Event.ContactSeconds >= best.Event.ContactSeconds - 1.05 &&
                         c.Event.ContactSeconds <= best.Event.ContactSeconds - 0.25 &&
                         c.RankScore >= best.RankScore - 0.30 &&
+                        (!best.HasNearPose || c.HasNearPose) &&
                         (c.HasAudio || !best.HasAudio || (c.HasNearPose && !best.HasNearPose)))
             .OrderBy(c => c.Event.ContactSeconds)
             .FirstOrDefault();

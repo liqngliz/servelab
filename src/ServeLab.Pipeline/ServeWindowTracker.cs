@@ -37,6 +37,8 @@ public sealed class ServeWindowTracker(
         AudioTrack? audio,
         DetectedServe? knownServe = null,
         SessionAvOffsetResult? sessionAvOffset = null,
+        IReadOnlyList<AudioOnset>? precomputedContactOnsets = null,
+        IReadOnlyList<AudioOnset>? precomputedBounceOnsets = null,
         CancellationToken cancellationToken = default)
     {
         var meta = await video.ProbeAsync(cancellationToken);
@@ -44,16 +46,44 @@ public sealed class ServeWindowTracker(
         var startSec = knownServe?.StartSeconds;
         var endSec = knownServe?.EndSeconds;
 
-        // 1. Decode audio transients once for the serve window (or full short clip).
+        // 1. Decode/slice audio transients once for the serve window (reusing precomputed onsets on full videos).
         IReadOnlyList<AudioOnset> contactOnsets = [];
         IReadOnlyList<AudioOnset> bounceOnsets = [];
         IReadOnlyList<AudioOnset> coarseOnsets = [];
-        if (audio is { Samples.Length: > 0 })
+        if (precomputedContactOnsets is not null && precomputedBounceOnsets is not null)
         {
-            contactOnsets = ServeTimingEstimator.DetectContactOnsets(audio.Samples, audio.SampleRateHz, audio.Channels);
-            bounceOnsets = ServeTimingEstimator.DetectBounceOnsets(audio.Samples, audio.SampleRateHz, audio.Channels);
-            if (knownServe is null)
-                coarseOnsets = AudioOnsetDetector.DetectOnsets(audio.Samples, audio.SampleRateHz, audio.Channels);
+            var aLo = (startSec ?? 0.0) - 0.30;
+            var aHi = (endSec ?? meta.DurationSeconds) + 0.30;
+            contactOnsets = precomputedContactOnsets.Where(o => o.TimestampSeconds >= aLo && o.TimestampSeconds <= aHi).ToList();
+            bounceOnsets = precomputedBounceOnsets.Where(o => o.TimestampSeconds >= aLo && o.TimestampSeconds <= aHi).ToList();
+        }
+        else if (audio is { Samples.Length: > 0 })
+        {
+            if (startSec.HasValue && endSec.HasValue)
+            {
+                var padLo = Math.Max(0.0, startSec.Value - 0.50);
+                var padHi = Math.Min((double)audio.Samples.Length / (audio.SampleRateHz * Math.Max(1, audio.Channels)), endSec.Value + 0.50);
+                var startFrame = (int)(padLo * audio.SampleRateHz);
+                var endFrame = (int)(padHi * audio.SampleRateHz);
+                var ch = Math.Max(1, audio.Channels);
+                var sliceStart = Math.Clamp(startFrame * ch, 0, audio.Samples.Length);
+                var sliceLen = Math.Clamp((endFrame - startFrame) * ch, 0, audio.Samples.Length - sliceStart);
+                if (sliceLen > audio.SampleRateHz / 10)
+                {
+                    var slice = audio.Samples.AsSpan(sliceStart, sliceLen);
+                    contactOnsets = ServeTimingEstimator.DetectContactOnsets(slice, audio.SampleRateHz, ch)
+                        .Select(o => o with { TimestampSeconds = o.TimestampSeconds + padLo }).ToList();
+                    bounceOnsets = ServeTimingEstimator.DetectBounceOnsets(slice, audio.SampleRateHz, ch)
+                        .Select(o => o with { TimestampSeconds = o.TimestampSeconds + padLo }).ToList();
+                }
+            }
+            else
+            {
+                contactOnsets = ServeTimingEstimator.DetectContactOnsets(audio.Samples, audio.SampleRateHz, audio.Channels);
+                bounceOnsets = ServeTimingEstimator.DetectBounceOnsets(audio.Samples, audio.SampleRateHz, audio.Channels);
+                if (knownServe is null)
+                    coarseOnsets = AudioOnsetDetector.DetectOnsets(audio.Samples, audio.SampleRateHz, audio.Channels);
+            }
         }
 
         // 2. Decide whether frames fit safely in RAM (720p/1080p) or need streaming chunked decode (4K).
@@ -70,8 +100,13 @@ public sealed class ServeWindowTracker(
 
         var width = meta.Width;
         var height = meta.Height;
-        var poseStep = Math.Max(1, (int)Math.Round(Math.Max(24.0, meta.NominalFps) / 8.0));  // ~8 fps pose sampling
-        var courtStep = Math.Max(1, (int)Math.Round(Math.Max(24.0, meta.NominalFps) / 10.0)); // ~10 fps court sampling
+        // Trim pose and court sampling to avoid redundant inference on steady cameras:
+        // consistent ~5 fps pose (within contact window when knownServe is set), ~4 fps court (densified if handheld).
+        var nomFps = Math.Max(24.0, meta.NominalFps);
+        var poseStep = Math.Max(1, (int)Math.Round(nomFps / 5.0));
+        var courtStep = Math.Max(1, (int)Math.Round(nomFps / 4.0));
+        var poseWindowLo = knownServe is not null ? knownServe.ContactSeconds - 0.95 : double.NegativeInfinity;
+        var poseWindowHi = knownServe is not null ? knownServe.ContactSeconds + 0.55 : double.PositiveInfinity;
 
         if (keepFramesInMemory)
         {
@@ -87,7 +122,8 @@ public sealed class ServeWindowTracker(
             {
                 for (var i = 0; i < cachedFrames.Count; i++)
                 {
-                    if (i % poseStep == 0 || i == cachedFrames.Count - 1)
+                    var ts = cachedFrames[i].TimestampSeconds;
+                    if (ts >= poseWindowLo && ts <= poseWindowHi && (i % poseStep == 0 || i == cachedFrames.Count - 1))
                         poseSampleFrames.Add(cachedFrames[i]);
                     if (i % courtStep == 0 || i == cachedFrames.Count - 1)
                         courtSampleFrames.Add(cachedFrames[i]);
@@ -109,9 +145,9 @@ public sealed class ServeWindowTracker(
                 height = f.Height;
                 frameMetaList.Add((f.Index, f.TimestampSeconds));
 
-                if (idx % poseStep == 0)
+                if (f.TimestampSeconds >= poseWindowLo && f.TimestampSeconds <= poseWindowHi && idx % poseStep == 0)
                     poseSampleFrames.Add(f);
-                if (idx % courtStep == 0 && courtSampleFrames.Count < 16)
+                if (idx % courtStep == 0 && courtSampleFrames.Count < 10)
                     courtSampleFrames.Add(f);
 
                 chunk.Add(f);
@@ -132,8 +168,20 @@ public sealed class ServeWindowTracker(
             }
         }
 
-        // 3. Calibrate court across sampled frames (anchor + fast line tracking) and map nearest valid camera per frame.
+        // 3. Calibrate court across sampled frames (anchor + fast line tracking); densify only if camera moves/jitters (handheld).
         var courtCal = await courtDetector.CalibrateSequenceAsync(courtSampleFrames, cancellationToken);
+        if (keepFramesInMemory && cachedFrames is { Count: > 12 } && courtCal.StaticPointJitterPx > 1.5)
+        {
+            var denseStep = Math.Max(1, (int)Math.Round(nomFps / 10.0));
+            var denseFrames = new List<VideoFrame>();
+            for (var i = 0; i < cachedFrames.Count; i++)
+            {
+                if (i % denseStep == 0 || i == cachedFrames.Count - 1)
+                    denseFrames.Add(cachedFrames[i]);
+            }
+            courtSampleFrames = denseFrames;
+            courtCal = await courtDetector.CalibrateSequenceAsync(courtSampleFrames, cancellationToken);
+        }
         var frameCameras = BuildPerFrameCameras(frameMetaList, courtSampleFrames, courtCal);
         var repCamera = PickRepresentativeCamera(courtCal);
 
@@ -307,13 +355,109 @@ public sealed class ServeWindowTracker(
                     serverEnd,
                     repCamera);
 
-                // Keep Pass-2 trajectory when it discovers a bounce, improves flight count, or fills a contact toss bracket.
+                // Keep Pass-2 trajectory when it discovers a bounce, improves flight count, or fills a contact toss bracket —
+                // but NEVER accept a Pass-2 re-track that loses a bounce already found in Pass-1!
+                var lostBounce = pass1Traj.VisualBounceSeconds.HasValue && !candTraj.VisualBounceSeconds.HasValue;
                 var improvedBounce = !pass1Traj.VisualBounceSeconds.HasValue && candTraj.VisualBounceSeconds.HasValue;
                 var improvedTrack = candTraj.FlightPoints.Count > pass1Traj.FlightPoints.Count;
                 var preservedWithToss = candTraj.FlightPoints.Count >= pass1Traj.FlightPoints.Count &&
                                         candTraj.TossPoints.Count > pass1Traj.TossPoints.Count;
-                if (improvedBounce || improvedTrack || preservedWithToss || is4K && candTraj.FlightPoints.Count >= pass1Traj.FlightPoints.Count)
+                if (!lostBounce &&
+                    (improvedBounce || improvedTrack || preservedWithToss || is4K && candTraj.FlightPoints.Count >= pass1Traj.FlightPoints.Count) &&
+                    PreservesInitialFlight(pass1Traj, candTraj))
                     finalTraj = candTraj;
+            }
+        }
+
+        // Targeted wide court-bounce gap refinement: when a non-net court bounce in Pass-1 spans a >120 ms occlusion gap,
+        // run zoomed-in WASB crops strictly inside the gap and accept ONLY when the gap closes significantly (<=110 ms,
+        // >=50 ms narrower) onto a clearly lower/closer V-bottom (>=0.50 m shorter than linear overshoot across the gap).
+        if (!pass1Traj.NetFaultLikely &&
+            pass1Traj.BounceFromNetMeters is >= 3.0 and var prevBn &&
+            pass1Traj.LastPreBounceSeconds is { } tPre &&
+            pass1Traj.FirstPostBounceSeconds is { } tPost &&
+            tPost - tPre is > 0.12 and <= 0.35 and var prevGap &&
+            pass1Traj.FlightPoints.Count >= 4 && pass1Traj.PostBouncePoints.Count >= 2)
+        {
+            var pPre = pass1Traj.FlightPoints[^1];
+            var pPost = pass1Traj.PostBouncePoints[0];
+            var cx = 0.5 * (pPre.X + pPost.X) / width;
+            var cy = 0.5 * (pPre.Y + pPost.Y) / height;
+            const double side = 0.36;
+            var gapRect = new NormalizedRect(
+                Math.Clamp(cx - side * 0.5, 0.0, 1.0 - side),
+                Math.Clamp(cy - side * 0.5, 0.0, 1.0 - side),
+                side, side);
+            var gapFrames = new List<VideoFrame>();
+            if (keepFramesInMemory && cachedFrames is not null)
+            {
+                for (var i = 0; i < cachedFrames.Count; i++)
+                {
+                    var ts = cachedFrames[i].TimestampSeconds;
+                    if (ts >= tPre - 0.02 && ts <= tPost + 0.02)
+                        gapFrames.Add(cachedFrames[i]);
+                }
+            }
+            else
+            {
+                var decodedGap = new List<VideoFrame>();
+                await foreach (var f in video.ReadFramesAsync(Math.Max(0.0, tPre - 0.02), tPost + 0.04, targetFps: null, cancellationToken))
+                    decodedGap.Add(f);
+                foreach (var (origIdx, origTs) in frameMetaList)
+                {
+                    if (origTs < tPre - 0.02 || origTs > tPost + 0.02) continue;
+                    VideoFrame? best = null;
+                    var bestDt = 0.025;
+                    foreach (var cand in decodedGap)
+                    {
+                        var dt = Math.Abs(cand.TimestampSeconds - origTs);
+                        if (dt < bestDt) { bestDt = dt; best = cand; }
+                    }
+                    if (best is not null)
+                        gapFrames.Add(best with { Index = origIdx, TimestampSeconds = origTs });
+                }
+            }
+            var gapDets = new List<BallDetection>();
+            // On 50-60+ fps video, interleave even/odd frames so zoomed-in WASB crops see their 30 fps motion scale.
+            var gapSubsequences = nomFps >= 45.0 && gapFrames.Count >= 6
+                ? new[]
+                {
+                    gapFrames.Where((_, idx) => (idx & 1) == 0).ToList(),
+                    gapFrames.Where((_, idx) => (idx & 1) == 1).ToList()
+                }
+                : new[] { gapFrames };
+            foreach (var seq in gapSubsequences)
+            {
+                for (var k = 0; k < seq.Count; k += 5)
+                {
+                    var take = Math.Min(6, seq.Count - k);
+                    if (take >= 3)
+                    {
+                        gapDets.AddRange(await ballDetector.DetectBallInCropAsync(
+                            seq.GetRange(k, take), gapRect, maxCandidatesPerFrame: 2, scoreThreshold: 0.30f, cancellationToken));
+                        pass2RunCount++;
+                    }
+                }
+            }
+            if (gapDets.Count > 0)
+            {
+                var mergedGap = pass1RawDetections.Concat(gapDets).ToList();
+                var gapTraj = BallTracker.TrackServe(
+                    ToTrackedPoints(mergedGap),
+                    frameMetaList,
+                    width,
+                    height,
+                    resolvedServe.ContactSeconds,
+                    serverEnd,
+                    repCamera);
+                var gapNow = gapTraj.FirstPostBounceSeconds - gapTraj.LastPreBounceSeconds;
+                if (!gapTraj.NetFaultLikely &&
+                    gapNow is > 0.0 and <= 0.075 && gapNow.Value < prevGap - 0.05 &&
+                    gapTraj.BounceFromNetMeters is { } newBn && newBn < prevBn - 1.20 &&
+                    PreservesInitialFlight(pass1Traj, gapTraj))
+                {
+                    finalTraj = gapTraj;
+                }
             }
         }
 
@@ -321,12 +465,18 @@ public sealed class ServeWindowTracker(
         var contactCamera = LookupCameraAt(frameCameras, finalTraj.VisualContactSeconds) ?? repCamera;
 
         // 8. Server foot & 3D contact height prior from pose + camera.
+        // Only intersect BallTracker's ContactPixel with the baseline plane when a tight toss bracket
+        // actually pins contact near the baseline; otherwise ContactPixel is a late firstFlight ball
+        // already 2-4 m down court, which biases UnprojectToPlaneX(baseline) 0.5 m too low!
+        var hasTightContactBracket = finalTraj.LastTossSeconds.HasValue
+            && finalTraj.FirstFlightSeconds.HasValue
+            && finalTraj.FirstFlightSeconds.Value - finalTraj.LastTossSeconds.Value is > 0.0 and <= 0.14;
         var posePrior = ServerPoseEstimator.Estimate(
             framePoses,
             finalTraj.VisualContactSeconds,
             serverEnd,
             contactCamera,
-            finalTraj.ContactPixel);
+            hasTightContactBracket ? finalTraj.ContactPixel : null);
 
         // 9. Gated audio hit & bounce timing with speed-of-sound & optional session A/V offset.
         var timingSample = ServeTimingEstimator.CollectSessionTimingSample(
@@ -350,6 +500,32 @@ public sealed class ServeWindowTracker(
             TimingSample: timingSample,
             ContactAudioOnsets: contactOnsets,
             BounceAudioOnsets: bounceOnsets);
+    }
+
+    private static bool PreservesInitialFlight(TrackedServeTrajectory original, TrackedServeTrajectory refined)
+    {
+        if (original.FlightPoints.Count < 4)
+            return true;
+        if (refined.FlightPoints.Count == 0)
+            return false;
+
+        var firstRefined = refined.FlightPoints[0];
+        if (firstRefined.FrameIndex <= original.FlightPoints[0].FrameIndex + 3 ||
+            firstRefined.FrameIndex <= original.FlightPoints[2].FrameIndex)
+            return true;
+
+        // Never allow Pass-2 to jump >0.15 s later and discard an established >=6-point initial flight
+        // (e.g. replacing a real net-fault flight with post-net dribble).
+        if (original.FlightPoints.Count >= 6 &&
+            firstRefined.TimestampSeconds - original.FlightPoints[0].TimestampSeconds > 0.15)
+            return false;
+
+        // A crop can extend the original ball's track into the bounce, even if the
+        // refined track starts later. Require a shared ball observation before
+        // accepting that bounce so a return or another object cannot replace the flight.
+        return !original.VisualBounceSeconds.HasValue && refined.VisualBounceSeconds.HasValue &&
+               original.FlightPoints.Any(point => point.FrameIndex == firstRefined.FrameIndex &&
+                   double.Hypot(point.X - firstRefined.X, point.Y - firstRefined.Y) <= 3.0);
     }
 
     /// <summary>
@@ -418,11 +594,56 @@ public sealed class ServeWindowTracker(
 
         if (bestConfirmed is not null)
         {
+            var confirmedEnd = bestConfirmed.ServerEnd;
+            var confirmedContact = bestConfirmed.ContactSeconds;
+
+            // Verify server end against calibrated 3D baseline poses when ConfirmCandidate lacked pose support
+            // (prevents stray far-court balls/clutter from flipping a near-baseline serve to Far).
+            if (!bestConfirmed.HasPoseSupport && camera is not null && poses.Count > 0)
+            {
+                double nearMax = -1, nearPeakT = confirmedContact;
+                double farMax = -1, farPeakT = confirmedContact;
+                foreach (var fp in poses)
+                {
+                    foreach (var p in fp.People)
+                    {
+                        if (p.Score < 0.20) continue;
+                        var fw = camera.UnprojectToPlaneZ(p.CenterX, p.FootY(), 0.0);
+                        if (fw is not { } g || Math.Abs(g.Y) > 6.5) continue;
+                        var raise = p.ArmRaiseRatio();
+                        if (!double.IsFinite(raise)) continue;
+                        if (g.X >= -3.0 && g.X <= 4.0 && raise > nearMax)
+                        {
+                            nearMax = raise;
+                            nearPeakT = fp.TimestampSeconds;
+                        }
+                        else if (g.X >= 19.5 && g.X <= 28.0 && raise > farMax)
+                        {
+                            farMax = raise;
+                            farPeakT = fp.TimestampSeconds;
+                        }
+                    }
+                }
+
+                if (confirmedEnd == DetectedCourtEnd.Far && nearMax >= 0.15 && farMax < 0.10)
+                {
+                    confirmedEnd = DetectedCourtEnd.Near;
+                    if (Math.Abs(confirmedContact - nearPeakT) > 0.55)
+                        confirmedContact = nearPeakT;
+                }
+                else if (confirmedEnd == DetectedCourtEnd.Near && farMax >= 0.15 && nearMax < 0.10)
+                {
+                    confirmedEnd = DetectedCourtEnd.Far;
+                    if (Math.Abs(confirmedContact - farPeakT) > 0.55)
+                        confirmedContact = farPeakT;
+                }
+            }
+
             return new DetectedServe(
                 StartSeconds: bestConfirmed.StartSeconds,
-                ContactSeconds: bestConfirmed.ContactSeconds,
+                ContactSeconds: confirmedContact,
                 EndSeconds: bestConfirmed.EndSeconds,
-                ServerEnd: FromDetectedEnd(bestConfirmed.ServerEnd),
+                ServerEnd: FromDetectedEnd(confirmedEnd),
                 ServeNumber: ServeNumber.Unknown,
                 Confidence: bestConfirmed.Confidence);
         }

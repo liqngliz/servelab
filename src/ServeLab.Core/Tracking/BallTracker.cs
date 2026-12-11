@@ -87,9 +87,36 @@ public static class BallTracker
         var (trimmedTossLead, postContactChain) = SplitLeadingContactKink(
             flightChain, approxContactSeconds, serverEnd, frameHeight, diag);
 
+        // Trim a single isolated pre-contact toss orphan left across a >75 ms gap ahead of steep/fast flight.
+        if (postContactChain.Count >= 5)
+        {
+            var dt01 = postContactChain[1].TimestampSeconds - postContactChain[0].TimestampSeconds;
+            var dt12 = postContactChain[2].TimestampSeconds - postContactChain[1].TimestampSeconds;
+            if (dt01 > 0.075 && dt12 is > 1e-4 and <= 0.05)
+            {
+                var vx01 = (postContactChain[1].X - postContactChain[0].X) / dt01;
+                var vy01 = (postContactChain[1].Y - postContactChain[0].Y) / dt01;
+                var vx12 = (postContactChain[2].X - postContactChain[1].X) / dt12;
+                var vy12 = (postContactChain[2].Y - postContactChain[1].Y) / dt12;
+                var spd01 = double.Hypot(vx01, vy01);
+                var spd12 = double.Hypot(vx12, vy12);
+                var slowOrVerticalOrphan =
+                    (vy12 > frameHeight * 0.15 && Math.Abs(vy01) < vy12 * 0.35) ||
+                    (spd12 > diag * 0.45 && spd01 < spd12 * 0.50);
+                if (slowOrVerticalOrphan)
+                {
+                    trimmedTossLead = [.. trimmedTossLead, postContactChain[0]];
+                    postContactChain = postContactChain.Skip(1).ToList();
+                }
+            }
+        }
+
         // 4. Detect the exact bounce split (sharp upward V-reversal / net hit) inside the post-contact chain.
         var (trimmedFlight, postBounceRaw, bounceInfo) = SplitAtBounce(
             postContactChain, serverEnd, frameWidth, frameHeight, diag, camera);
+
+        // Drop isolated 1-frame detector glitches inside pre-bounce flight before smoothing & physics fit.
+        trimmedFlight = FilterSingleFrameGlitches(trimmedFlight, frameHeight);
 
         // 5. Find the toss tracklet preceding the first flight point.
         var firstFlight = trimmedFlight[0];
@@ -560,22 +587,59 @@ public static class BallTracker
         // stitch the immediate post-bounce continuation tracklet so bounce V-intersection can see both sides!
         var chain = new List<TrackedBallPoint>(best);
         var last = chain[^1];
+        var stitchScaleH = frameHeight / 720.0;
+        var hasTailVel = false;
+        double tailVx = 0.0, tailVy = 0.0;
+        if (chain.Count >= 3)
+        {
+            var prevRef = chain[Math.Max(0, chain.Count - 3)];
+            var dtTail = last.TimestampSeconds - prevRef.TimestampSeconds;
+            if (dtTail >= 0.015)
+            {
+                tailVx = (last.X - prevRef.X) / dtTail;
+                tailVy = (last.Y - prevRef.Y) / dtTail;
+                hasTailVel = true;
+            }
+        }
         List<TrackedBallPoint>? continuation = null;
         var bestContDist = double.PositiveInfinity;
 
         foreach (var other in tracklets)
         {
             if (ReferenceEquals(other, best) || other.Count < 2) continue;
-            var dt = other[0].TimestampSeconds - last.TimestampSeconds;
-            if (dt <= 0.005 || dt > 0.34) continue;
-            if (other[0].TimestampSeconds > approxContactSeconds + 1.60) continue;
-
-            var d = double.Hypot(other[0].X - last.X, other[0].Y - last.Y);
-            if (d < diag * 0.22 && d < bestContDist)
+            // Allow a continuation tracklet that branched from a secondary peak 1-2 frames before `last`
+            // (<= 0.06 s overlap) and then carried the rest of the serve after `last`.
+            var tail = other;
+            if (other[0].TimestampSeconds <= last.TimestampSeconds + 0.005)
             {
-                bestContDist = d;
-                continuation = other;
+                if (last.TimestampSeconds - other[0].TimestampSeconds > 0.06 ||
+                    other[^1].TimestampSeconds <= last.TimestampSeconds + 0.05)
+                    continue;
+                tail = other.Where(p => p.TimestampSeconds > last.TimestampSeconds + 0.005).ToList();
+                if (tail.Count < 2) continue;
             }
+            var dt = tail[0].TimestampSeconds - last.TimestampSeconds;
+            if (dt <= 0.005 || dt > 0.34) continue;
+            if (tail[0].TimestampSeconds > approxContactSeconds + 1.60) continue;
+
+            var d = double.Hypot(tail[0].X - last.X, tail[0].Y - last.Y);
+            if (d >= diag * 0.22 || d >= bestContDist) continue;
+
+            // Only guard distant jumps (>80 px) against static sideline clutter or lateral teleports off the flight line.
+            if (d > 80.0 * stitchScaleH)
+            {
+                var otherSpan = double.Hypot(tail[^1].X - tail[0].X, tail[^1].Y - tail[0].Y);
+                if (otherSpan < 5.0 * stitchScaleH) continue;
+                if (hasTailVel)
+                {
+                    var predX = last.X + tailVx * dt;
+                    var maxLatErr = Math.Max(90.0 * stitchScaleH, Math.Abs(tailVx) * dt * 0.65 + 45.0 * stitchScaleH);
+                    if (Math.Abs(tail[0].X - predX) > maxLatErr) continue;
+                }
+            }
+
+            bestContDist = d;
+            continuation = tail;
         }
 
         if (continuation is not null)
@@ -639,51 +703,133 @@ public static class BallTracker
             var vyPre1 = dtPre1 > 1e-4 ? (pt.Y - chain[i - 1].Y) / dtPre1 : vyPre;
             var vyPost1 = dtPost1 > 1e-4 ? (chain[i + 1].Y - pt.Y) / dtPost1 : vyPost;
 
-            // Bounce signature: incoming motion downward (vyPre > 0) followed by sharp upward jump (vyPost < vyPre).
-            var preDown = Math.Max(vyPre, vyPre1);
-            var postUp = Math.Min(vyPost, vyPost1);
+            // Gap-aware bounce slopes: when multi-frame net-mesh occlusion (>85 ms, avoiding 30 fps 1-frame drops)
+            // bridges a bounce V-bottom and flattens vyPre or vyPost, recover the slope just outside the gap.
+            var vyPreGap = vyPre;
+            if (dtPre1 > 0.085 && vyPre < frameHeight * 0.12 && i >= 2)
+            {
+                var jPrev = i - 2;
+                while (jPrev > 0 && chain[i - 1].TimestampSeconds - chain[jPrev].TimestampSeconds < 0.055)
+                    jPrev--;
+                var dtPreG = chain[i - 1].TimestampSeconds - chain[jPrev].TimestampSeconds;
+                if (dtPreG >= 0.01)
+                    vyPreGap = (chain[i - 1].Y - chain[jPrev].Y) / dtPreG;
+            }
+            var vyPostGap = vyPost;
+            if (dtPost1 > 0.085 && vyPost > -frameHeight * 0.12 && i + 2 < chain.Count)
+            {
+                var jNext = i + 2;
+                while (jNext < chain.Count - 1 && chain[jNext].TimestampSeconds - chain[i + 1].TimestampSeconds < 0.055)
+                    jNext++;
+                var dtPostG = chain[jNext].TimestampSeconds - chain[i + 1].TimestampSeconds;
+                if (dtPostG >= 0.01)
+                    vyPostGap = (chain[jNext].Y - chain[i + 1].Y) / dtPostG;
+            }
+
+            // Bounce signature: incoming motion downward (vyPre > 0) followed by sharp upward jump (vyPost < vyPre),
+            // OR an abrupt speed collapse at the net plane (ball hits net cord/mesh and dribbles dead).
+            var preDown = Math.Max(Math.Max(vyPre, vyPre1), vyPreGap);
+            var postUp = Math.Min(Math.Min(vyPost, vyPost1), vyPostGap);
             var deltaVy = preDown - postUp; // positive = sharp upward acceleration impulse!
-            if (preDown < frameHeight * 0.04 || deltaVy < frameHeight * 0.16)
+            var scaleH = frameHeight / 720.0;
+            var speedPre = double.Hypot(vxPre, vyPre);
+            var speedPost = double.Hypot(vxPost, vyPost);
+
+            var gwCheck = camera?.UnprojectToPlaneZ(pt.X, pt.Y, PhysicsConstants.Radius);
+            var pastFarBaseline = gwCheck is null ||
+                                  (serverEnd == DetectedCourtEnd.Near
+                                      ? gwCheck.Value.X > CourtGeometry.XFarBaseline + 1.0
+                                      : gwCheck.Value.X < -1.0);
+            var netCordCollapse = false;
+            if (camera is not null && pastFarBaseline &&
+                dtPost1 <= 0.05 &&
+                camera.UnprojectToPlaneX(pt.X, pt.Y, CourtGeometry.XNet) is { } netPt &&
+                Math.Abs(netPt.Y) <= 5.5 &&
+                netPt.Z >= 0.65 && netPt.Z <= CourtGeometry.NetHeightAtY(netPt.Y) + 0.12)
+            {
+                // Require >= 3 contiguous post-impact frames spanning >= 80 ms with no >50 ms gap
+                // (rejects court-bounce gaps across the net tape) and sustained dead collapse (speed & vy <= 32%).
+                var iLong = i + 1;
+                var gapFree = true;
+                while (iLong < chain.Count - 1 && chain[iLong].TimestampSeconds - pt.TimestampSeconds < 0.095)
+                {
+                    if (chain[iLong + 1].TimestampSeconds - chain[iLong].TimestampSeconds > 0.05)
+                    {
+                        gapFree = false;
+                        break;
+                    }
+                    iLong++;
+                }
+                var dtLong = chain[iLong].TimestampSeconds - pt.TimestampSeconds;
+                if (gapFree && iLong - i >= 3 && dtPost >= 0.04 && dtLong >= 0.08)
+                {
+                    var vxLong = (chain[iLong].X - pt.X) / dtLong;
+                    var vyLong = (chain[iLong].Y - pt.Y) / dtLong;
+                    var speedLong = double.Hypot(vxLong, vyLong);
+                    netCordCollapse = vyPre >= frameHeight * 0.22 &&
+                                      speedPre >= frameHeight * 0.35 &&
+                                      vyPost >= 0.0 && vyLong >= 0.0 &&
+                                      speedPost <= speedPre * 0.32 && speedLong <= speedPre * 0.32 &&
+                                      vyPost <= vyPre * 0.32 && vyLong <= vyPre * 0.32;
+                }
+            }
+
+            if (!netCordCollapse && (preDown < frameHeight * 0.04 || deltaVy < frameHeight * 0.16))
                 continue;
 
-            var scaleH = frameHeight / 720.0;
             var isLocalMaxY = pt.Y >= chain[i - 1].Y - 1.5 * scaleH && pt.Y >= chain[i + 1].Y - 1.5 * scaleH;
             var isFarApproach = serverEnd == DetectedCourtEnd.Far;
             var sharpFarFlatten = isFarApproach && deltaVy >= frameHeight * 0.28 && postUp < preDown * 0.30 && vyPost < frameHeight * 0.10;
 
             // Reject 1-frame jitter mid-flight when the ~60 ms post-vertex velocity is STILL clearly falling downward!
-            if (vyPost > frameHeight * (isFarApproach ? 0.12 : 0.05))
-                continue;
-            if (!isLocalMaxY && !sharpFarFlatten && postUp > frameHeight * 0.05)
-                continue;
+            if (!netCordCollapse)
+            {
+                if (vyPost > frameHeight * (isFarApproach ? 0.12 : 0.05))
+                    continue;
+                if (!isLocalMaxY && !sharpFarFlatten && postUp > frameHeight * 0.05)
+                    continue;
+
+                // Reject premature split when the ball still drops lower within the next 0.12 s (not the true V-bottom yet).
+                var hasLowerSoon = false;
+                for (var k = i + 1; k < chain.Count && chain[k].TimestampSeconds - pt.TimestampSeconds <= 0.12; k++)
+                {
+                    if (chain[k].Y > pt.Y + 1.5 * scaleH)
+                    {
+                        hasLowerSoon = true;
+                        break;
+                    }
+                }
+                if (hasLowerSoon)
+                    continue;
+            }
 
             var score = (deltaVy / frameHeight) * 2.5 + (isLocalMaxY ? 1.5 : 0.0);
             if (postUp < -frameHeight * 0.04)
                 score += 1.5; // Clear upward rebound
+            if (netCordCollapse)
+                score += 2.5;
 
             // Penalize huge horizontal direction reversals (that's a receiver's return shot, not a court bounce!).
             var vxDot = vxPre * vxPost;
-            var speedPre = double.Hypot(vxPre, vyPre);
-            var speedPost = double.Hypot(vxPost, vyPost);
             if (speedPre > diag * 0.15 && speedPost > diag * 0.15 && vxDot < -0.5 * speedPre * speedPost)
                 score -= 3.0;
 
-            var localNetHit = false;
-            if (camera is not null)
+            var localNetHit = netCordCollapse;
+            if (camera is not null && !localNetHit)
             {
                 var g = camera.UnprojectToPlaneZ(pt.X, pt.Y, PhysicsConstants.Radius);
                 if (g is { } gw)
                 {
                     if (serverEnd == DetectedCourtEnd.Near)
                     {
-                        if (gw.X >= 11.5 && gw.X <= 24.5 && Math.Abs(gw.Y) <= 6.5) score += 2.5;
-                        else if (gw.X >= 8.5 && gw.X < 11.5 && Math.Abs(gw.Y) <= 6.5) { score += 0.5; localNetHit = true; }
+                        if (gw.X >= 13.0 && gw.X <= 28.0 && Math.Abs(gw.Y) <= 6.5) score += 2.5;
+                        else if (gw.X >= 8.5 && gw.X < 13.0 && Math.Abs(gw.Y) <= 6.5) { score += 0.5; localNetHit = true; }
                         else score -= 3.0;
                     }
                     else if (serverEnd == DetectedCourtEnd.Far)
                     {
-                        if (gw.X >= -2.5 && gw.X <= 12.2 && Math.Abs(gw.Y) <= 6.5) score += 2.5;
-                        else if (gw.X > 12.2 && gw.X <= 15.0 && Math.Abs(gw.Y) <= 6.5) { score += 0.5; localNetHit = true; }
+                        if (gw.X >= -2.5 && gw.X <= 10.77 && Math.Abs(gw.Y) <= 6.5) score += 2.5;
+                        else if (gw.X > 10.77 && gw.X <= 15.0 && Math.Abs(gw.Y) <= 6.5) { score += 0.5; localNetHit = true; }
                         else score -= 3.0;
                     }
                 }
@@ -713,7 +859,11 @@ public static class BallTracker
         var post = chain.Skip(bestIdx + 1).ToList();
 
         // Check if chain[bestIdx] is actually already on the rising post-bounce leg (happens when bounce occurred right before frame bestIdx).
-        if (bestIdx >= 3 && post.Count >= 2)
+        // Do not reassign a still-descending point across a >60 ms gap to post[0]: it belongs to pre-bounce flight.
+        var descendingIntoWideGap =
+            chain[bestIdx + 1].TimestampSeconds - chain[bestIdx].TimestampSeconds > 0.06 &&
+            chain[bestIdx].Y >= chain[bestIdx - 1].Y - 1.0;
+        if (bestIdx >= 3 && post.Count >= 2 && !descendingIntoWideGap)
         {
             var preExtrY = LinearExtrapolateY(chain[bestIdx - 2], chain[bestIdx - 1], chain[bestIdx].TimestampSeconds);
             var postExtrY = LinearExtrapolateY(chain[bestIdx + 1], chain[bestIdx + 2], chain[bestIdx].TimestampSeconds);
@@ -725,7 +875,62 @@ public static class BallTracker
             }
         }
 
+        // Drop a spurious 1-frame upward spike right at post[0] (ball drops back down to post[1], then rises cleanly).
+        var postScaleH = frameHeight / 720.0;
+        if (post.Count >= 4 &&
+            post[1].Y - post[0].Y > 8.0 * postScaleH &&
+            post[2].Y < post[1].Y &&
+            post[3].Y < post[2].Y)
+        {
+            post = post.Skip(1).ToList();
+        }
+
         return (flight, post, new BounceSplitInfo(flight.Count - 1, true, isNetHit));
+    }
+
+    private static List<TrackedBallPoint> FilterSingleFrameGlitches(List<TrackedBallPoint> pts, int frameHeight)
+    {
+        if (pts.Count < 4)
+            return pts;
+
+        var scaleH = frameHeight / 720.0;
+        var filtered = new List<TrackedBallPoint>(pts.Count) { pts[0] };
+        for (var i = 1; i < pts.Count - 1; i++)
+        {
+            var prev = filtered[^1];
+            var cur = pts[i];
+            var next = pts[i + 1];
+            var dev = MidpointDev(prev, cur, next, out var step);
+            if (dev > Math.Max(18.0 * scaleH, 0.35 * step) || (dev > 5.0 * scaleH && dev > 1.2 * Math.Max(step, 1.0)))
+            {
+                // If the NEXT point deviates even more from (cur, pts[i+2]), then next is the glitch, not cur!
+                if (i + 2 < pts.Count)
+                {
+                    var nextDev = MidpointDev(cur, next, pts[i + 2], out _);
+                    if (nextDev > dev)
+                    {
+                        filtered.Add(cur);
+                        continue;
+                    }
+                }
+                continue;
+            }
+            filtered.Add(cur);
+        }
+        filtered.Add(pts[^1]);
+        return filtered;
+    }
+
+    private static double MidpointDev(TrackedBallPoint prev, TrackedBallPoint cur, TrackedBallPoint next, out double step)
+    {
+        step = double.Hypot(next.X - prev.X, next.Y - prev.Y);
+        var span = next.TimestampSeconds - prev.TimestampSeconds;
+        if (span is <= 1e-4 or > 0.10)
+            return 0.0;
+        var alpha = (cur.TimestampSeconds - prev.TimestampSeconds) / span;
+        var expX = prev.X + (next.X - prev.X) * alpha;
+        var expY = prev.Y + (next.Y - prev.Y) * alpha;
+        return double.Hypot(cur.X - expX, cur.Y - expY);
     }
 
     /// <summary>
@@ -773,9 +978,17 @@ public static class BallTracker
             var s1 = double.Hypot(vx1, vy1) / diag;
             var s2 = double.Hypot(vx2, vy2) / diag;
 
-            // Toss -> serve hit produces a sharp speed jump, lateral velocity jump, or upward-to-downward reversal.
+            // Reject fast sideways flight being misread as a toss: a real ball toss moves mostly vertically
+            // (small |vx1|), whereas a struck serve moves rapidly across the court.
+            var maxTossVx = isFar ? diag * 0.09 : diag * 0.22;
+            if (Math.Abs(vx1) > maxTossVx && Math.Abs(vx1) > Math.Abs(vy1) * 1.15)
+                continue;
+
+            // Toss -> serve hit produces a sharp speed jump, lateral acceleration/reversal (not perspective deceleration),
+            // or upward-to-downward reversal.
             var dvx = Math.Abs(vx2 - vx1) / diag;
-            if (dv > dvMin && (s2 > s1 * 1.18 || dvx > dvxMin || (vy1 < 0 && vy2 > 0)))
+            var lateralKick = dvx > dvxMin && (Math.Abs(vx2) > Math.Abs(vx1) * 1.15 || vx1 * vx2 < 0.0);
+            if (dv > dvMin && (s2 > s1 * 1.18 || lateralKick || (vy1 < 0 && vy2 > 0)))
             {
                 var kinkScore = dv + (s2 - s1) * 0.7 - Math.Abs(pt.TimestampSeconds - approxContactSeconds) * 0.6;
                 if (kinkScore > bestKink)
@@ -1051,9 +1264,9 @@ public static class BallTracker
         var preTail = flight.Skip(Math.Max(0, flight.Count - 3)).ToList();
         var postHead = postBounce.Take(Math.Min(3, postBounce.Count)).ToList();
 
-        // Intersect strictly inside [tPre, tPost] (with tiny 4 ms tie margin).
-        var lo = tPre - 0.004;
-        var hi = Math.Min(tPost + 0.004, tPre + 0.30);
+        // Intersect strictly between tPre and tPost (bounce happens after the last descending pre-bounce frame).
+        var lo = tPost > tPre + 0.008 ? tPre + 0.002 : tPre;
+        var hi = Math.Min(tPost, tPre + 0.30);
         var bestT = 0.5 * (tPre + tPost);
         var bestErr = double.PositiveInfinity;
         var lastPreU = flight[^1].SmoothedX ?? flight[^1].X;
@@ -1080,8 +1293,8 @@ public static class BallTracker
         }
 
         // Physical ground-plane vertex constraint: on a downward-to-upward bounce, Z=0 is at least as low on screen
-        // as the lowest observed ball point max(lastPreV, firstPostV), and cannot extrapolate excessively far below it.
-        var obsMaxV = Math.Max(lastPreV, firstPostV);
+        // as the lowest raw observed ball point max(flight[^1].Y, postBounce[0].Y) (not Kalman-rounded SmoothedY).
+        var obsMaxV = Math.Max(flight[^1].Y, postBounce[0].Y);
         var dtGap = Math.Max(0.015, tPost - tPre);
         var vyPreEst = preTail.Count >= 2
             ? Math.Max(0.0, ((preTail[^1].SmoothedY ?? preTail[^1].Y) - (preTail[0].SmoothedY ?? preTail[0].Y)) /
@@ -1089,7 +1302,15 @@ public static class BallTracker
             : 0.0;
         var scaleH = camera is not null ? camera.ImageHeight / 720.0 : 1.0;
         var maxExtraDrop = Math.Min(32.0 * scaleH, 0.50 * vyPreEst * dtGap + 1.0 * scaleH);
-        bestPx = new PixelPoint(bestPx.U, Math.Clamp(bestPx.V, obsMaxV - 0.5 * scaleH, obsMaxV + maxExtraDrop));
+        bestPx = new PixelPoint(bestPx.U, Math.Clamp(bestPx.V, obsMaxV, obsMaxV + maxExtraDrop));
+
+        var netHitLikely = info.IsNetHitLikely;
+        // If post-split points actually fall downward instead of rebounding upward off the court, it's a net-cord drop!
+        if (!netHitLikely && postBounce.Count >= 3 &&
+            postBounce[Math.Min(3, postBounce.Count - 1)].Y > postBounce[0].Y + 6.0 * scaleH)
+        {
+            netHitLikely = true;
+        }
 
         Vec3? bounceWorld = null;
         double? bounceFromNet = null;
@@ -1097,7 +1318,7 @@ public static class BallTracker
 
         if (camera is not null)
         {
-            if (info.IsNetHitLikely)
+            if (netHitLikely)
             {
                 var netHit = camera.UnprojectToPlaneX(bestPx.U, bestPx.V, CourtGeometry.XNet);
                 if (netHit is { } nh && Math.Abs(nh.Y) <= 6.5)
@@ -1120,11 +1341,13 @@ public static class BallTracker
                         : w.X - CourtGeometry.XNet;
                     // Screen-right positive (-Y_world) matches broadcast/minimap left(-) / right(+) sign convention.
                     bounceFromCentre = -w.Y;
+                    if (bounceFromNet.Value <= 1.115 && bounceFromNet.Value >= -3.5)
+                        netHitLikely = true;
                 }
             }
         }
 
-        return (tPre, tPost, bestT, bestPx, bounceWorld, bounceFromNet, bounceFromCentre, info.IsNetHitLikely);
+        return (tPre, tPost, bestT, bestPx, bounceWorld, bounceFromNet, bounceFromCentre, netHitLikely);
     }
 
     private static PixelPoint? PredictLinearAt(IReadOnlyList<TrackedBallPoint> pts, double t)

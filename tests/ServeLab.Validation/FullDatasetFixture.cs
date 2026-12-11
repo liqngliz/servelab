@@ -29,8 +29,8 @@ public sealed class FullDatasetFixture
     private static FullDatasetInputs CreateInputs()
     {
         var paths = ValidationPaths.Discover();
-        var index = ValidationDataset.LoadServeIndex(paths.ServeIndexCsvPath);
-        var shots = ValidationDataset.LoadShotTimes(paths.ShotTimesCsvPath);
+        var index = ValidationDataset.LoadServeIndexWithCorrections(paths.ServeIndexCsvPath, paths.CorrectionsCsvPath);
+        var shots = ValidationDataset.LoadShotTimesWithCorrections(paths.ShotTimesCsvPath, paths.CorrectionsCsvPath);
         var manifest = ValidationDataset.StageBlindMedia(paths, index, shots);
         return new(paths, index, shots, manifest);
     }

@@ -71,10 +71,13 @@ public sealed class CourtDetector(
         if (frames.Count == 0)
             return new CourtSequenceCalibration([], double.NaN, 0.0, false);
 
-        // Probe frame 0 first; if partly occluded (high residual or <7 lines), check middle/last frame for a cleaner anchor.
+        // Probe frame 0 first; if partly occluded or suspicious lens/position, check middle/last frame for a cleaner anchor.
         var anchor = await CalibrateAsync(frames[0], cancellationToken);
         var scaleTol = frames[0].Width / 1280.0;
-        if (frames.Count >= 3 && (!anchor.IsValid || anchor.DetectedGroundLines < 7 || anchor.ReprojectionResidualPx > 2.0 * scaleTol))
+        var suspiciousAnchor = anchor.Camera is null ||
+                               anchor.Camera.FocalLengthPx < frames[0].Width * 0.58 ||
+                               anchor.Camera.Position.X > -4.5;
+        if (frames.Count >= 3 && (!anchor.IsValid || anchor.DetectedGroundLines < 7 || anchor.ReprojectionResidualPx > 2.0 * scaleTol || suspiciousAnchor))
         {
             foreach (var probeIdx in new[] { frames.Count / 2, frames.Count - 1 })
             {
@@ -112,6 +115,35 @@ public sealed class CourtDetector(
             .OrderBy(v => v)
             .ToList();
 
+        // Filter wild single-frame homography jumps within the same 3 s serve clip (a camera lens cannot
+        // jump >12% in focal length or >1.5 m in position mid-serve). Prefer the best consistent cluster.
+        var validCams = results.Where(r => r.IsValid && r.Camera is not null).ToList();
+        if (validCams.Count >= 3)
+        {
+            var bestAnchor = validCams
+                .OrderByDescending(c =>
+                {
+                    var neighbors = validCams.Count(o =>
+                        Math.Abs(o.Camera!.FocalLengthPx - c.Camera!.FocalLengthPx) <= c.Camera!.FocalLengthPx * 0.10 &&
+                        (o.Camera!.Position - c.Camera!.Position).Length() <= 1.2);
+                    var plausibleF = c.Camera!.FocalLengthPx >= frames[0].Width * 0.55 ? 2.0 : -3.0;
+                    return neighbors * 3.0 + plausibleF - c.GroundResidualPx * 1.5;
+                })
+                .First();
+
+            var refCam = bestAnchor.Camera!;
+            for (var i = 0; i < results.Count; i++)
+            {
+                var r = results[i];
+                if (r.IsValid && r.Camera is { } cam &&
+                    (Math.Abs(cam.FocalLengthPx - refCam.FocalLengthPx) > refCam.FocalLengthPx * 0.12 ||
+                     (cam.Position - refCam.Position).Length() > 1.5))
+                {
+                    results[i] = bestAnchor;
+                }
+            }
+        }
+
         var medRes = validResiduals.Count > 0 ? validResiduals[validResiduals.Count / 2] : double.NaN;
         var (jitterPx, isStab) = CourtLineDetector.EstimateStabilizationJitter(results);
         return new CourtSequenceCalibration(results, medRes, jitterPx, isStab);
@@ -121,8 +153,11 @@ public sealed class CourtDetector(
     {
         if (!cand.IsValid) return false;
         if (!cur.IsValid) return true;
-        var candScore = cand.DetectedGroundLines * 2.0 - cand.ReprojectionResidualPx * 2.5 - (cand.NetResidualPx ?? 8.0);
-        var curScore = cur.DetectedGroundLines * 2.0 - cur.ReprojectionResidualPx * 2.5 - (cur.NetResidualPx ?? 8.0);
-        return candScore > curScore;
+        static double Score(CourtCalibration c)
+        {
+            var plausible = c.Camera is { } cam && cam.FocalLengthPx >= cam.ImageWidth * 0.58 && cam.Position.X <= -4.5 ? 4.0 : -4.0;
+            return c.DetectedGroundLines * 2.0 - c.ReprojectionResidualPx * 2.5 - (c.NetResidualPx ?? 8.0) + plausible;
+        }
+        return Score(cand) > Score(cur);
     }
 }

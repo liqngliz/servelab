@@ -194,18 +194,22 @@ public static class ServerPoseEstimator
         if (effectiveEnd == DetectedCourtEnd.Unknown)
             effectiveEnd = footX > CourtGeometry.XNet ? DetectedCourtEnd.Far : DetectedCourtEnd.Near;
 
-        // Clamp stance X gently to plausible serving baseline region if pose box bottom was occluded by fence.
+        // Clamp stance X to plausible serving baseline region (a server cannot legally stand >0.35 m inside court).
         var baseLineX = effectiveEnd == DetectedCourtEnd.Far ? CourtGeometry.XFarBaseline : 0.0;
-        var clampedFootX = Math.Clamp(footX, baseLineX - 2.0, baseLineX + 2.0);
+        var clampedFootX = effectiveEnd == DetectedCourtEnd.Far
+            ? Math.Clamp(footX, baseLineX - 0.35, baseLineX + 0.90)
+            : Math.Clamp(footX, baseLineX - 0.90, baseLineX + 0.35);
         var jumpDir = effectiveEnd == DetectedCourtEnd.Far ? -1.0 : 1.0;
         var contactPlaneX = clampedFootX + jumpDir * DefaultJumpInMeters;
 
-        // Find highest wrist pixel near contact [-0.18 s .. +0.10 s] as racket-region anchor.
+        // Find highest wrist pixel near contact [-0.30 s .. +0.12 s] as racket-region anchor
+        // (wider look-behind catches overhead peak even when VisualContactSeconds is ~80-120 ms late).
         PixelPoint? peakWristPx = null;
         var bestWristY = double.PositiveInfinity;
         foreach (var m in matched)
         {
-            if (Math.Abs(m.T - contactSeconds) > 0.22)
+            var dtW = m.T - contactSeconds;
+            if (dtW < -0.32 || dtW > 0.12)
                 continue;
             var w = HighestConfidentWrist(m.Person, 0.14);
             if (w is { } wp && wp.V < bestWristY)

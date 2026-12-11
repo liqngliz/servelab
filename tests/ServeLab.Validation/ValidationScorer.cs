@@ -39,6 +39,23 @@ public sealed record DetectionScoreReport(
     public bool MeetsTargets => TargetFailures.Count == 0;
 }
 
+public sealed record SetSpeedCheck(
+    string SetId,
+    string RecordingGroup,
+    string ServeType,
+    IReadOnlyList<string> ClipIds,
+    int TotalInCohort,
+    int EligibleCount,
+    int MeasuredCount,
+    double? MedianMeasuredKmh,
+    double? MedianReferenceKmh,
+    double? DiffKmh,
+    double? DiffPct,
+    int LandingPairs = 0,
+    double? LandingDepthDiffM = null,
+    double? LandingLateralDiffM = null,
+    double? LandingOffsetM = null);
+
 public sealed record GroupMeasurementMetrics(
     string RecordingGroup,
     int TotalServes,
@@ -50,7 +67,11 @@ public sealed record GroupMeasurementMetrics(
     int ComparableInFaultCount,
     int InFaultAgreementCount,
     int ComparableBounceCount,
-    double? MedianBounceErrorMeters);
+    double? MedianBounceErrorMeters,
+    int SpeedEligibleCount = 0,
+    int SpeedWithin15PctCount = 0,
+    int SpeedOver30PctCount = 0,
+    double? AdjustedMedianBounceErrorMeters = null);
 
 public sealed record MeasurementScoreReport(
     string ReferenceName,
@@ -67,9 +88,18 @@ public sealed record MeasurementScoreReport(
     double? MedianBounceErrorMeters,
     double? MedianContactErrorSeconds,
     IReadOnlyDictionary<string, GroupMeasurementMetrics> ByRecordingGroup,
-    IReadOnlyList<string> TargetFailures)
+    IReadOnlyList<string> TargetFailures,
+    int SpeedEligibleCount = 0,
+    int SpeedMissingCount = 0,
+    int SpeedWithin15PctCount = 0,
+    double SpeedWithin15PctRate = 0.0,
+    int SpeedOver30PctCount = 0,
+    double? AdjustedMedianBounceErrorMeters = null,
+    IReadOnlyList<SetSpeedCheck>? SetChecks = null,
+    IReadOnlyList<string>? ReleaseTargetFailures = null)
 {
     public bool MeetsTargets => TargetFailures.Count == 0;
+    public bool MeetsReleaseTargets => (ReleaseTargetFailures ?? TargetFailures).Count == 0;
 }
 
 public static class ValidationScorer
@@ -198,16 +228,25 @@ public static class ValidationScorer
         IReadOnlyList<ServeIndexRow> indexRows,
         bool keyIsClipId = false,
         bool useClipRelativeContact = true,
-        string referenceName = "serve_index.csv")
+        string referenceName = "serve_index.csv",
+        Func<ServeMeasurement, double?>? selectSpeed = null)
     {
+        selectSpeed ??= static measurement => measurement.SpeedKmh;
         var processed = 0;
         var doubtfulExcluded = 0;
+        var speedEligible = 0;
+        var speedMissing = 0;
         var speedComparable = 0;
         var speedWithin = 0;
+        var speedWithin15Pct = 0;
+        var speedOver30Pct = 0;
         var inFaultComparable = 0;
         var inFaultAgreed = 0;
         var bounceErrors = new List<double>();
+        var adjustedBounceErrors = new List<double>();
         var contactErrors = new List<double>();
+        var measuredSpeedByClipId = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        var measuredLandingByClipId = new Dictionary<string, (double Depth, double Lateral)>(StringComparer.OrdinalIgnoreCase);
 
         var byGroup = new Dictionary<string, GroupMeasurementMetrics>(StringComparer.Ordinal);
         foreach (var grp in indexRows.GroupBy(r => r.RecordingGroup).OrderBy(g => g.Key, StringComparer.Ordinal))
@@ -216,11 +255,15 @@ public static class ValidationScorer
             var gProcessed = 0;
             var gFailed = 0;
             var gCoverageSum = 0.0;
+            var gSpeedEligible = 0;
             var gSpeedComp = 0;
             var gSpeedOk = 0;
+            var gSpeed15 = 0;
+            var gSpeedOver30 = 0;
             var gInComp = 0;
             var gInOk = 0;
             var gBounceErrs = new List<double>();
+            var gAdjBounceErrs = new List<double>();
 
             foreach (var row in grp)
             {
@@ -229,6 +272,16 @@ public static class ValidationScorer
                 if (!measurementsByKey.TryGetValue(key, out var m))
                 {
                     gFailed++;
+                    if (row.IsSpeedDoubtful)
+                    {
+                        doubtfulExcluded++;
+                    }
+                    else if (row.SpeedKmh.HasValue)
+                    {
+                        speedEligible++;
+                        gSpeedEligible++;
+                        speedMissing++;
+                    }
                     continue;
                 }
 
@@ -247,14 +300,37 @@ public static class ValidationScorer
                 {
                     doubtfulExcluded++;
                 }
-                else if (row.SpeedKmh.HasValue && m.SpeedKmh.HasValue)
+                else if (row.SpeedKmh is { } referenceSpeed)
                 {
-                    speedComparable++;
-                    gSpeedComp++;
-                    if (Math.Abs(m.SpeedKmh.Value - row.SpeedKmh.Value) <= ValidationTargets.SpeedAgreementToleranceKmh)
+                    speedEligible++;
+                    gSpeedEligible++;
+                    if (selectSpeed(m) is { } measuredSpeed)
                     {
-                        speedWithin++;
-                        gSpeedOk++;
+                        measuredSpeedByClipId[row.ClipId] = measuredSpeed;
+                        speedComparable++;
+                        gSpeedComp++;
+                        var absErr = Math.Abs(measuredSpeed - referenceSpeed);
+                        if (absErr <= ValidationTargets.SpeedAgreementToleranceKmh)
+                        {
+                            speedWithin++;
+                            gSpeedOk++;
+                        }
+
+                        var relErr = referenceSpeed > 0 ? absErr / referenceSpeed : double.PositiveInfinity;
+                        if (relErr <= ValidationTargets.SpeedReleaseToleranceFraction)
+                        {
+                            speedWithin15Pct++;
+                            gSpeed15++;
+                        }
+                        if (relErr > ValidationTargets.MaxSingleServeSpeedErrorFraction)
+                        {
+                            speedOver30Pct++;
+                            gSpeedOver30++;
+                        }
+                    }
+                    else
+                    {
+                        speedMissing++;
                     }
                 }
 
@@ -274,8 +350,13 @@ public static class ValidationScorer
                     var dx = m.BounceFromNetM.Value - row.BounceFromNetM!.Value;
                     var dy = m.BounceFromCentreM.Value - row.BounceFromCentreM!.Value;
                     var dist = Math.Sqrt(dx * dx + dy * dy);
+                    var adjDx = m.BounceFromNetM.Value - CorrectedReferenceDepth(row);
+                    measuredLandingByClipId[row.ClipId] = (m.BounceFromNetM.Value, m.BounceFromCentreM.Value);
+                    var adjDist = Math.Sqrt(adjDx * adjDx + dy * dy);
                     bounceErrors.Add(dist);
+                    adjustedBounceErrors.Add(adjDist);
                     gBounceErrs.Add(dist);
+                    gAdjBounceErrs.Add(adjDist);
                 }
             }
 
@@ -290,8 +371,14 @@ public static class ValidationScorer
                 ComparableInFaultCount: gInComp,
                 InFaultAgreementCount: gInOk,
                 ComparableBounceCount: gBounceErrs.Count,
-                MedianBounceErrorMeters: Median(gBounceErrs));
+                MedianBounceErrorMeters: Median(gBounceErrs),
+                SpeedEligibleCount: gSpeedEligible,
+                SpeedWithin15PctCount: gSpeed15,
+                SpeedOver30PctCount: gSpeedOver30,
+                AdjustedMedianBounceErrorMeters: Median(gAdjBounceErrs));
         }
+
+        var setChecks = ComputeSetChecks(indexRows, measuredSpeedByClipId, measuredLandingByClipId);
 
         var prelim = new MeasurementScoreReport(
             ReferenceName: referenceName,
@@ -308,9 +395,86 @@ public static class ValidationScorer
             MedianBounceErrorMeters: Median(bounceErrors),
             MedianContactErrorSeconds: Median(contactErrors),
             ByRecordingGroup: byGroup,
-            TargetFailures: []);
+            TargetFailures: [],
+            SpeedEligibleCount: speedEligible,
+            SpeedMissingCount: speedMissing,
+            SpeedWithin15PctCount: speedWithin15Pct,
+            SpeedWithin15PctRate: speedEligible > 0 ? (double)speedWithin15Pct / speedEligible : 0.0,
+            SpeedOver30PctCount: speedOver30Pct,
+            AdjustedMedianBounceErrorMeters: Median(adjustedBounceErrors),
+            SetChecks: setChecks,
+            ReleaseTargetFailures: []);
 
-        return prelim with { TargetFailures = ValidationTargets.CheckMeasurementTargets(prelim) };
+        return prelim with
+        {
+            TargetFailures = ValidationTargets.CheckMeasurementTargets(prelim),
+            ReleaseTargetFailures = ValidationTargets.CheckReleaseMeasurementTargets(prelim)
+        };
+    }
+
+    // One-way practice depth correction (label audit F027): reference depth minus 0.45 m, practice net faults at 0.00 m.
+    public static double CorrectedReferenceDepth(ServeIndexRow row)
+    {
+        var depth = row.BounceFromNetM!.Value;
+        if (!string.Equals(row.RecordingGroup, "practice", StringComparison.OrdinalIgnoreCase))
+            return depth;
+
+        var netFault = row.Result == ServeResult.Fault && string.Equals(row.Detail, "net", StringComparison.OrdinalIgnoreCase);
+        return netFault ? 0.0 : depth - ValidationTargets.PracticeLabelDepthBiasMeters;
+    }
+
+    private static readonly (string SetId, string Group, string ServeType, string[] ClipIds)[] ApprovedSetDefinitions =
+    [
+        ("S01", "practice", "Slice", ["sv050", "sv051", "sv052", "sv053", "sv054"]),
+        ("S02", "practice", "Flat", ["sv076", "sv077", "sv078", "sv079", "sv080"]),
+        ("R08", "rec-match", "Flat", ["sv007", "sv008", "sv009", "sv010", "sv011"]),
+        ("R12", "rec-match", "Flat", ["sv017", "sv018", "sv019", "sv020", "sv021", "sv022"]),
+    ];
+
+    private static IReadOnlyList<SetSpeedCheck> ComputeSetChecks(
+        IReadOnlyList<ServeIndexRow> indexRows,
+        IReadOnlyDictionary<string, double> measuredSpeedByClipId,
+        IReadOnlyDictionary<string, (double Depth, double Lateral)> measuredLandingByClipId)
+    {
+        var byClip = indexRows.ToDictionary(r => r.ClipId, StringComparer.OrdinalIgnoreCase);
+        var checks = new List<SetSpeedCheck>(ApprovedSetDefinitions.Length);
+        foreach (var (setId, group, serveType, clipIds) in ApprovedSetDefinitions)
+        {
+            var inCohort = clipIds.Where(byClip.ContainsKey).Select(id => byClip[id]).ToList();
+            var eligible = inCohort.Where(r => !r.IsSpeedDoubtful && r.SpeedKmh.HasValue).ToList();
+            var measured = eligible.Where(r => measuredSpeedByClipId.ContainsKey(r.ClipId)).ToList();
+
+            var medRef = Median(eligible.Select(r => r.SpeedKmh!.Value));
+            var medMeas = Median(measured.Select(r => measuredSpeedByClipId[r.ClipId]));
+            double? diffKmh = medMeas.HasValue && medRef.HasValue ? medMeas.Value - medRef.Value : null;
+            double? diffPct = diffKmh.HasValue && medRef is > 0 ? diffKmh.Value / medRef.Value * 100.0 : null;
+
+            // Set median landing point (Serve Lab target seed) vs reference set median, on the same serves.
+            // Reference depth uses the one-way practice correction. Report only, no target.
+            var landing = inCohort.Where(r => r.HasBouncePosition && measuredLandingByClipId.ContainsKey(r.ClipId)).ToList();
+            var depthDiff = Median(landing.Select(r => measuredLandingByClipId[r.ClipId].Depth)) - Median(landing.Select(CorrectedReferenceDepth));
+            var lateralDiff = Median(landing.Select(r => measuredLandingByClipId[r.ClipId].Lateral)) - Median(landing.Select(r => r.BounceFromCentreM!.Value));
+            double? landingOffset = depthDiff.HasValue && lateralDiff.HasValue ? Math.Sqrt(depthDiff.Value * depthDiff.Value + lateralDiff.Value * lateralDiff.Value) : null;
+
+            checks.Add(new SetSpeedCheck(
+                SetId: setId,
+                RecordingGroup: group,
+                ServeType: serveType,
+                ClipIds: clipIds,
+                TotalInCohort: inCohort.Count,
+                EligibleCount: eligible.Count,
+                MeasuredCount: measured.Count,
+                MedianMeasuredKmh: medMeas,
+                MedianReferenceKmh: medRef,
+                DiffKmh: diffKmh,
+                DiffPct: diffPct,
+                LandingPairs: landing.Count,
+                LandingDepthDiffM: depthDiff,
+                LandingLateralDiffM: lateralDiff,
+                LandingOffsetM: landingOffset));
+        }
+
+        return checks;
     }
 
     public static string FormatReport(DetectionScoreReport detection, MeasurementScoreReport clips)
