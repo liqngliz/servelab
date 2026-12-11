@@ -1,0 +1,194 @@
+@using System.Globalization
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+
+@if (Result is { Measurements.Count: > 0 } result)
+{
+    <section class="lab-review" aria-labelledby="review-title" data-testid="serve-review">
+        <h3 id="review-title">Your serves in the video</h3>
+        <p class="lab-sub">Pick a serve to replay it with the court and ball the analysis found.</p>
+        <div class="lab-thumbs">
+            @for (var i = 0; i < result.Measurements.Count; i++)
+            {
+                var idx = i;
+                var m = result.Measurements[idx];
+                <button class="lab-thumb" aria-pressed="@(idx == _selected ? "true" : "false")" @onclick="() => SelectAsync(idx)" data-testid="serve-thumb">
+                    @if (idx < _thumbs.Count && !string.IsNullOrEmpty(_thumbs[idx]))
+                    {
+                        <img src="@_thumbs[idx]" alt="Serve @(idx + 1) at @Clock(m.Serve.ContactSeconds)" />
+                    }
+                    else
+                    {
+                        <span class="lab-thumb-empty" aria-hidden="true"></span>
+                    }
+                    <span class="lab-thumb-cap">
+                        <strong>@(idx + 1)</strong> · @Clock(m.Serve.ContactSeconds)
+                        @if (m.SpeedKmh is { } kmh)
+                        {
+                            <span> · @kmh.ToString("0", CultureInfo.InvariantCulture) km/h</span>
+                        }
+                        <span class="lab-call @CallClass(m)"> · @CallText(m)</span>
+                    </span>
+                </button>
+            }
+        </div>
+
+        <div class="lab-player" hidden="@(_selected < 0)" data-testid="serve-player">
+            <div class="lab-player-frame" style="aspect-ratio: @AspectRatio">
+                <video @ref="_video" muted playsinline controls></video>
+                <canvas @ref="_canvas" aria-hidden="true"></canvas>
+            </div>
+            <div class="lab-player-bar">
+                <span data-testid="player-caption">@PlayerCaption</span>
+                <button class="lab-chip" @onclick="ReplayAsync" data-testid="btn-replay">Replay</button>
+                <button class="lab-chip" @onclick="CloseAsync">Close</button>
+            </div>
+            <small class="lab-player-key">
+                <span class="key-court">Blue lines: court found</span> ·
+                <span class="key-ball">pink dots: ball detections</span> ·
+                <span class="key-path">yellow line: fitted flight</span>
+            </small>
+            @if (!string.IsNullOrEmpty(_error))
+            {
+                <p class="lab-speed-warning">@_error</p>
+            }
+        </div>
+    </section>
+}
+
+@code {
+    private const int ThumbWidth = 192;
+    private const double LeadSeconds = 1.5;
+    private const double TailSeconds = 2.0;
+
+    [Parameter, EditorRequired] public VideoAnalysisResult? Result { get; set; }
+    [Parameter, EditorRequired] public string InputId { get; set; } = "";
+
+    private VideoAnalysisResult? _shownFor;
+    private List<string> _thumbs = [];
+    private int _selected = -1;
+    private string? _error;
+    private IJSObjectReference? _module;
+    private ElementReference _video;
+    private ElementReference _canvas;
+
+    private string AspectRatio
+    {
+        get
+        {
+            var o = _selected >= 0 ? Result?.Measurements[_selected].Overlay : null;
+            var w = o?.ImageWidth ?? Result?.Metadata.Width ?? 16;
+            var h = o?.ImageHeight ?? Result?.Metadata.Height ?? 9;
+            return $"{w} / {Math.Max(1, h)}";
+        }
+    }
+
+    private string PlayerCaption => _selected >= 0 && Result is { } r
+        ? $"Serve {_selected + 1} at {Clock(r.Measurements[_selected].Serve.ContactSeconds)}"
+        : "";
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (ReferenceEquals(Result, _shownFor))
+            return;
+        _shownFor = Result;
+        _thumbs = [];
+        _selected = -1;
+        _error = null;
+        if (Result is not { Measurements.Count: > 0 } result)
+            return;
+
+        try
+        {
+            _module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/serveReview.js");
+            await _module.InvokeVoidAsync("stop");
+            var times = result.Measurements.Select(m => m.Serve.ContactSeconds).ToArray();
+            _thumbs = (await _module.InvokeAsync<string[]>("thumbnails", InputId, times, ThumbWidth)).ToList();
+        }
+        catch (JSException ex)
+        {
+            _error = $"Thumbnails unavailable: {ex.Message}";
+        }
+    }
+
+    private async Task SelectAsync(int index)
+    {
+        _selected = index;
+        _error = null;
+        StateHasChanged();
+        await PlaySelectedAsync();
+    }
+
+    private Task ReplayAsync() => PlaySelectedAsync();
+
+    private async Task PlaySelectedAsync()
+    {
+        if (_module is null || Result is null || _selected < 0)
+            return;
+        var m = Result.Measurements[_selected];
+        var start = Math.Max(0, m.Serve.ContactSeconds - LeadSeconds);
+        var end = m.Serve.ContactSeconds + TailSeconds;
+        try
+        {
+            await _module.InvokeVoidAsync("play", _video, _canvas, InputId, start, end, ToJs(m.Overlay, Result.Metadata));
+        }
+        catch (JSException ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private async Task CloseAsync()
+    {
+        _selected = -1;
+        if (_module is not null)
+            await _module.InvokeVoidAsync("stop");
+    }
+
+    // Plain arrays for JS: lines as [x0, y0, x1, y1, ...], points as [t, x, y].
+    private static object ToJs(ServeOverlay? o, VideoMetadata meta) => new
+    {
+        width = o?.ImageWidth ?? meta.Width,
+        height = o?.ImageHeight ?? meta.Height,
+        lines = o?.CourtLines.Select(l => l.Points.SelectMany(p => new[] { p.X, p.Y }).ToArray()).ToArray() ?? [],
+        ball = o?.Ball.Select(p => new[] { p.T, p.X, p.Y }).ToArray() ?? [],
+        path = o?.FittedPath.Select(p => new[] { p.T, p.X, p.Y }).ToArray() ?? []
+    };
+
+    private static string Clock(double seconds)
+    {
+        var t = TimeSpan.FromSeconds(Math.Max(0, seconds));
+        return t.TotalHours >= 1 ? t.ToString(@"h\:mm\:ss", CultureInfo.InvariantCulture) : t.ToString(@"m\:ss", CultureInfo.InvariantCulture);
+    }
+
+    private static string CallText(ServeMeasurement m) => m switch
+    {
+        { IsCloseCall: true } => "close",
+        { IsNetFault: true } => "net",
+        { Result: ServeResult.In } => "in",
+        { Result: ServeResult.Fault } => m.CallDetail ?? "fault",
+        _ => "not measured"
+    };
+
+    private static string CallClass(ServeMeasurement m) => m switch
+    {
+        { IsCloseCall: true } => "close",
+        { Result: ServeResult.In } => "in",
+        { Result: ServeResult.Fault } => "fault",
+        _ => "none"
+    };
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_module is null) return;
+        try
+        {
+            await _module.InvokeVoidAsync("stop");
+            await _module.DisposeAsync();
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+    }
+}

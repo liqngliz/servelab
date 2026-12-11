@@ -56,7 +56,8 @@ public sealed record ServeFitResult(
     double? FlightEndSpeedKmh = null,
     double? BounceSigmaNetM = null,
     double? BounceSigmaCentreM = null,
-    bool IsCloseCall = false);
+    bool IsCloseCall = false,
+    IReadOnlyList<double>? FittedPathTimes = null);
 
 /// <summary>
 /// Pure C# 3D physics-constrained Levenberg-Marquardt serve trajectory fitter with Huber robust loss,
@@ -393,15 +394,22 @@ public static class ServePhysicsFitter
 
         // Sample fitted 3D world trajectory every ~15 ms for replay visualization.
         var pathWorld = new List<Vec3>(80);
+        var pathTimes = new List<double>(80);
         var pathEndT = isNetFault && finalSim.HasNet
             ? finalSim.TNet
             : (finalSim.HasLand ? Math.Min(finalSim.TLand + 0.45, finalSim.StepCount * FinalDt) : finalSim.StepCount * FinalDt);
         var stride = Math.Max(1, (int)Math.Round(0.015 / FinalDt));
         var maxIdx = Math.Min(finalSim.StepCount - 1, (int)(pathEndT / FinalDt));
         for (var idx = 0; idx <= maxIdx; idx += stride)
+        {
             pathWorld.Add(FromCanonical(finalBuf[idx], isFar));
+            pathTimes.Add(contactTime + idx * FinalDt);
+        }
         if (maxIdx > 0 && maxIdx % stride != 0)
+        {
             pathWorld.Add(FromCanonical(finalBuf[maxIdx], isFar));
+            pathTimes.Add(contactTime + maxIdx * FinalDt);
+        }
 
         return new ServeFitResult(
             IsValid: true,
@@ -437,7 +445,8 @@ public static class ServePhysicsFitter
                 : finalSim.HasLand ? finalSim.SpeedAtLandingMs * 3.6 : null,
             BounceSigmaNetM: bounceSigmaNet,
             BounceSigmaCentreM: bounceSigmaCentre,
-            IsCloseCall: isCloseCall);
+            IsCloseCall: isCloseCall,
+            FittedPathTimes: pathTimes);
     }
 
     /// <summary>

@@ -20,6 +20,7 @@
         <small>Keep this tab open until it finishes.</small>
     }
     <p class="lab-import-status" data-testid="import-status" aria-live="polite">@_status</p>
+    <ServeReview Result="_result" InputId="lab-video-file" />
 </section>
 
 @code {
@@ -30,6 +31,7 @@
     [Parameter] public EventCallback<VideoAnalysisResult> OnAnalysed { get; set; }
 
     private CancellationTokenSource? _cts;
+    private VideoAnalysisResult? _result;
     private double _fraction;
     private string _status = "Film 5 to 10 serves from behind the baseline you serve from, then pick the video.";
 
@@ -75,6 +77,7 @@
                 0 => "No serve from the near baseline was measured. Film from behind the baseline you serve from, with the whole court in view.",
                 _ => $"Measured {measured} serve{(measured == 1 ? "" : "s")} in {sw.Elapsed.TotalSeconds:F0} s."
             };
+            _result = result;
             await OnAnalysed.InvokeAsync(result);
         }
         catch (OperationCanceledException)

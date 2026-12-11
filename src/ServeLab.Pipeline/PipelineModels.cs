@@ -127,7 +127,26 @@ public sealed record ServeMeasurement(
     double? FlightEndSpeedKmh = null,
     double? BounceSigmaNetM = null,
     double? BounceSigmaCentreM = null,
-    bool IsCloseCall = false);
+    bool IsCloseCall = false,
+    ServeOverlay? Overlay = null);
+
+/// <summary>Pixel point (display pixels of the source video) at a time in seconds.</summary>
+public readonly record struct OverlayPoint(double T, double X, double Y);
+
+/// <summary>A projected court line as a polyline in display pixels.</summary>
+public sealed record OverlayLine(IReadOnlyList<(double X, double Y)> Points);
+
+/// <summary>
+/// What the serve review player draws over the video: court lines from the court calibration, ball detections the
+/// tracker kept, and the fitted 3D path projected through the same camera. Coordinates are display pixels of a
+/// <see cref="ImageWidth"/> x <see cref="ImageHeight"/> frame.
+/// </summary>
+public sealed record ServeOverlay(
+    int ImageWidth,
+    int ImageHeight,
+    IReadOnlyList<OverlayLine> CourtLines,
+    IReadOnlyList<OverlayPoint> Ball,
+    IReadOnlyList<OverlayPoint> FittedPath);
 
 public sealed record VideoAnalysisResult(
     VideoMetadata Metadata,

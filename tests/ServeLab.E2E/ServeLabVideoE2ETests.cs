@@ -51,6 +51,22 @@ public sealed class ServeLabVideoE2ETests(ServeLabWebFixture fixture)
             await Assertions.Expect(page.Locator("#seed-height")).ToContainTextAsync($"{height.ToString("F2", CultureInfo.InvariantCulture)} m");
             await Assertions.Expect(page.Locator("[data-testid='seed-summary']")).ToContainTextAsync("Median of 1 serve");
 
+            // Serve review: one thumbnail per analysed serve; clicking it plays the serve with the overlay.
+            var thumb = page.Locator("[data-testid='serve-thumb']");
+            await Assertions.Expect(thumb).ToHaveCountAsync(1);
+            await Assertions.Expect(thumb.Locator("img")).ToHaveAttributeAsync("src", new System.Text.RegularExpressions.Regex("^data:image/jpeg"), new() { Timeout = 30_000 });
+            await thumb.ClickAsync();
+            await Assertions.Expect(page.Locator("[data-testid='serve-player']")).ToBeVisibleAsync();
+            await page.WaitForFunctionAsync("() => { const v = document.querySelector('.lab-player video'); return v && v.currentTime > 0.2; }", null, new() { Timeout = 30_000 });
+            var drawn = await page.EvaluateAsync<int>(@"() => {
+                const c = document.querySelector('.lab-player canvas');
+                const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+                let n = 0;
+                for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++;
+                return n;
+            }");
+            Assert.True(drawn > 500, $"Expected court lines on the overlay canvas, got {drawn} drawn pixels.");
+
             await page.Locator("[data-testid='btn-clear-seed']").ClickAsync();
             await Assertions.Expect(page.Locator("[data-testid='seed-panel']")).ToHaveCountAsync(0);
             await Assertions.Expect(page.Locator("#impact-speed")).ToHaveTextAsync(manualSpeed);

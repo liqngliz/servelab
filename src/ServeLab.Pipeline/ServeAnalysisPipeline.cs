@@ -227,7 +227,8 @@ public sealed class ServeAnalysisPipeline(
                 TrackingCoverage: tw.FinalTrajectory.FlightCoverage,
                 CalibrationResidualPx: calRes,
                 AudioContactAccepted: tw.Timing.AudioContactAccepted,
-                AudioBounceAccepted: tw.Timing.AudioBounceAccepted);
+                AudioBounceAccepted: tw.Timing.AudioBounceAccepted,
+                Overlay: ServeOverlayBuilder.Build(tw, fit: null));
             return (ServePhysicsFitter.Fit(new ServeFitInput([], [], CameraModel.FromLookAt(1280, 720, 900, new(-6, 0, 2), new(12, 0, 0)), DetectedCourtEnd.Near, tw.PosePrior, tw.Timing)), fallback);
         }
 
@@ -263,7 +264,8 @@ public sealed class ServeAnalysisPipeline(
                 TrackingCoverage: tw.FinalTrajectory.FlightCoverage,
                 CalibrationResidualPx: calRes,
                 AudioContactAccepted: tw.Timing.AudioContactAccepted,
-                AudioBounceAccepted: tw.Timing.AudioBounceAccepted);
+                AudioBounceAccepted: tw.Timing.AudioBounceAccepted,
+                Overlay: ServeOverlayBuilder.Build(tw, fit: null));
             return (fit, failed);
         }
 
@@ -294,7 +296,8 @@ public sealed class ServeAnalysisPipeline(
             FlightEndSpeedKmh: fit.FlightEndSpeedKmh,
             BounceSigmaNetM: fit.BounceSigmaNetM,
             BounceSigmaCentreM: fit.BounceSigmaCentreM,
-            IsCloseCall: fit.IsCloseCall);
+            IsCloseCall: fit.IsCloseCall,
+            Overlay: ServeOverlayBuilder.Build(tw, fit));
 
         return (fit, measurement);
     }
