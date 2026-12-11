@@ -272,22 +272,6 @@ public static class ServePhysicsFitter
                 ? curFlightOnly.Where(o => o.T <= bestP[8] + finalSim.TNet + 0.010).ToList()
                 : curFlightOnly;
 
-            // On flagged net hits, a >= 120 ms gap after >= 6 contiguous flight frames (>= 150 ms) separates
-            // the pre-net serve flight from post-net dribble/floor-drop detections.
-            if (input.NetFaultHint && preNetObs.Count >= 7)
-            {
-                var firstT = preNetObs[0].T;
-                for (var oi = 6; oi < preNetObs.Count; oi++)
-                {
-                    if (preNetObs[oi].T - preNetObs[oi - 1].T >= 0.12 &&
-                        preNetObs[oi - 1].T - firstT >= 0.15)
-                    {
-                        preNetObs = preNetObs.Take(oi).ToList();
-                        break;
-                    }
-                }
-            }
-
             var hasPostNetTrim = preNetObs.Count >= 6 && preNetObs.Count < curFlightOnly.Count;
             var dropAnchors = netPass == 0 && (ctx.UseBouncePixel || ctx.UseBounceTime || ctx.Obs.Any(o => o.IsPostBounce));
             if (!dropAnchors && !hasPostNetTrim)
