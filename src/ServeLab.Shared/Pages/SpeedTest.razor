@@ -144,6 +144,21 @@
                         <td>ms / serve (RK4 dt=1 ms, bounce + receiver)</td>
                     }
                 </tr>
+                <tr data-testid="row-physics-fit">
+                    <td>Physics: full serve fit (C#)</td>
+                    @if (_fit is null)
+                    {
+                        <td colspan="5">Not run</td>
+                    }
+                    else
+                    {
+                        <td>@(_fit.FitValid ? "OK" : "Invalid fit")</td>
+                        <td>@_fit.Iterations runs</td>
+                        <td>@_fit.TotalMs.ToString("F1")</td>
+                        <td data-testid="physics-fit-ms">@_fit.MsPerFit.ToString("F1")</td>
+                        <td>ms / fit (LM, all seeds, 30 fps 150 km/h synthetic serve; fitted @_fit.FittedSpeedKmh.ToString("F1") km/h)</td>
+                    }
+                </tr>
                 <tr data-testid="row-physics-window">
                     <td>Physics: window bisection (C#)</td>
                     @if (_physics is null)
@@ -212,6 +227,7 @@
     private InferenceResult? _webGpu;
     private InferenceResult? _wasm;
     private PhysicsBenchmarkResult? _physics;
+    private PhysicsFitBenchmarkResult? _fit;
     private bool _busy;
     private string _status = string.Empty;
 
@@ -264,7 +280,9 @@
         try
         {
             _physics = PhysicsBenchmark.Run();
-            _status = $"Physics: sim {_physics.SimMsPerRun:F3} ms/serve, window {_physics.WindowMsPerRun:F3} ms/bisection.";
+            await Task.Yield();
+            _fit = PhysicsFitBenchmark.Run();
+            _status = $"Physics: sim {_physics.SimMsPerRun:F3} ms/serve, window {_physics.WindowMsPerRun:F3} ms/bisection, fit {_fit.MsPerFit:F1} ms/fit.";
         }
         finally
         {

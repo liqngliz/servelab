@@ -62,6 +62,7 @@ public sealed class SpeedTestE2ETests(ServeLabWebFixture fixture, ITestOutputHel
             output.WriteLine($"WASM:   {wasmRow}");
             output.WriteLine($"SIM:    {simRow}");
             output.WriteLine($"WINDOW: {winRow}");
+            output.WriteLine($"FIT:    {(await page.Locator("[data-testid='row-physics-fit']").InnerTextAsync()).Trim()}");
             if (consoleErrors.Count > 0) output.WriteLine("CONSOLE ERRORS: " + string.Join(" | ", consoleErrors));
             if (pageErrors.Count > 0) output.WriteLine("PAGE ERRORS: " + string.Join(" | ", pageErrors));
             if (httpFailures.Count > 0) output.WriteLine("HTTP FAILURES: " + string.Join(" | ", httpFailures));
@@ -80,6 +81,8 @@ public sealed class SpeedTestE2ETests(ServeLabWebFixture fixture, ITestOutputHel
             Assert.True(wasmMs > 0, $"Expected positive WASM inference ms/frame, got {wasmMs}");
             Assert.True(simMs > 0, $"Expected positive physics sim ms, got {simMs}");
             Assert.True(winMs > 0, $"Expected positive physics window ms, got {winMs}");
+            var fitMs = double.Parse((await page.Locator("[data-testid='physics-fit-ms']").InnerTextAsync()).Trim(), CultureInfo.InvariantCulture);
+            Assert.True(fitMs > 0, $"Expected positive physics fit ms, got {fitMs}");
 
             if (capsText.Contains("WebGPU: Available", StringComparison.Ordinal))
             {
