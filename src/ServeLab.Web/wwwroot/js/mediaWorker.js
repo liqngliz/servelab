@@ -1,6 +1,12 @@
 // Media worker: demux (mp4box.js), WebCodecs video/audio decode, frame selection by time.
 // No analysis logic here (HANDOFF.md section 1): it only returns frames, timestamps and PCM.
 import { createFile, DataStream, Endianness } from '../lib/mp4box/mp4box.all.mjs';
+import * as ort from '../lib/ort/ort.webgpu.min.mjs';
+
+ort.env.wasm.wasmPaths = new URL('../lib/ort/', import.meta.url).href;
+// Single-threaded WASM so static hosting needs no COOP/COEP headers.
+ort.env.wasm.numThreads = 1;
+ort.env.wasm.simd = true;
 
 const HEADER_CHUNK = 1 << 20;
 const FEED_AHEAD = 24;
@@ -193,7 +199,10 @@ function beginRead(startSeconds, endSeconds, targetFps, maxWidth) {
     const lastUs = n > 0 ? video.ptsUs[video.byPts[n - 1]] : 0;
     const startUs = startSeconds == null ? firstUs : Math.round(startSeconds * 1e6);
     const endUs = endSeconds == null ? lastUs + 1 : Math.round(endSeconds * 1e6);
-    const wanted = selectFrames(startUs, endUs, targetFps);
+    return createRead(selectFrames(startUs, endUs, targetFps), maxWidth);
+}
+
+function createRead(wanted, maxWidth) {
     const id = nextReadId++;
     const rs = {
         id,
@@ -393,12 +402,273 @@ async function decodeAudio() {
     return { sampleRate: rate, pcm: out };
 }
 
+
+// ---------------------------------------------------------------------------------------------
+// Inference (WASB ball, MoveNet pose). The input steps are line-for-line ports of
+// ServeLab.Core WasbBallCodec.FillSingleFrame and MoveNetCodec.FillInputTensor; decoding of the
+// outputs stays in C# (ExtractCandidates, DecodeOutput). Only heatmap pixels above the caller's
+// threshold leave the worker: ExtractCandidates reads nothing else.
+
+const WASB_W = 512;
+const WASB_H = 288;
+const WASB_PLANE = WASB_W * WASB_H;
+const MEAN = [0.485, 0.456, 0.406];
+const INV_STD = [1 / 0.229, 1 / 0.224, 1 / 0.225];
+const models = new Map();
+
+async function session(name, backend) {
+    const key = `${name}|${backend}`;
+    if (!models.has(key)) {
+        const url = new URL(`../models/${name}`, import.meta.url);
+        models.set(key, (async () => {
+            const res = await fetch(url);
+            if (!res.ok) throw new Error(`Model ${name} could not be loaded (${res.status}).`);
+            const bytes = new Uint8Array(await res.arrayBuffer());
+            // backend: "webgpu" | "wasm", optional suffixes "-nchw" (WebGPU layout) and "-basic" (graph optimisation).
+            const [ep, ...flags] = backend.split('-');
+            const provider = ep === 'webgpu' && flags.includes('nchw') ? { name: 'webgpu', preferredLayout: 'NCHW' } : ep;
+            return ort.InferenceSession.create(bytes, {
+                executionProviders: [provider],
+                graphOptimizationLevel: flags.includes('basic') ? 'basic' : 'all'
+            });
+        })());
+    }
+    return models.get(key);
+}
+
+function isMasked(nx, ny, masks) {
+    for (const m of masks) {
+        if (nx >= m.x && nx <= m.x + m.width && ny >= m.y && ny <= m.y + m.height) return true;
+    }
+    return false;
+}
+
+function wasbTransform(w, h, crop) {
+    if (crop && crop.width > 1e-4 && crop.height > 1e-4) {
+        const cropW = crop.width * w;
+        const cropH = crop.height * h;
+        const inv = 1 / Math.min(WASB_W / cropW, WASB_H / cropH);
+        const cx = (crop.x + crop.width * 0.5) * w;
+        const cy = (crop.y + crop.height * 0.5) * h;
+        return [cx - WASB_W * 0.5 * inv, cy - WASB_H * 0.5 * inv, inv, inv];
+    }
+    const inv = 1 / (WASB_W / Math.max(w, h));
+    return [w * 0.5 - WASB_W * 0.5 * inv, h * 0.5 - WASB_H * 0.5 * inv, inv, inv];
+}
+
+function fillWasbFrame(rgba, w, h, dst, offset, masks, crop) {
+    const [ox, oy, stepX, stepY] = wasbTransform(w, h, crop);
+    const zero = [-MEAN[0] * INV_STD[0], -MEAN[1] * INV_STD[1], -MEAN[2] * INV_STD[2]];
+    const rP = offset;
+    const gP = offset + WASB_PLANE;
+    const bP = offset + 2 * WASB_PLANE;
+    const hasMasks = masks.length > 0;
+    for (let dy = 0; dy < WASB_H; dy++) {
+        const sy = oy + dy * stepY;
+        const rowBase = dy * WASB_W;
+        if (sy < 0 || sy >= h) {
+            for (let dx = 0; dx < WASB_W; dx++) {
+                dst[rP + rowBase + dx] = zero[0]; dst[gP + rowBase + dx] = zero[1]; dst[bP + rowBase + dx] = zero[2];
+            }
+            continue;
+        }
+        const y0 = Math.trunc(sy);
+        const y1 = Math.min(y0 + 1, h - 1);
+        const fy = Math.fround(sy - y0);
+        const wy0 = Math.fround(1 - fy);
+        const row0 = y0 * w * 4;
+        const row1 = y1 * w * 4;
+        const ny = sy / h;
+        for (let dx = 0; dx < WASB_W; dx++) {
+            const sx = ox + dx * stepX;
+            const idx = rowBase + dx;
+            if (sx < 0 || sx >= w || (hasMasks && isMasked(sx / w, ny, masks))) {
+                dst[rP + idx] = zero[0]; dst[gP + idx] = zero[1]; dst[bP + idx] = zero[2];
+                continue;
+            }
+            const x0 = Math.trunc(sx);
+            const x1 = Math.min(x0 + 1, w - 1);
+            const fx = Math.fround(sx - x0);
+            const wx0 = Math.fround(1 - fx);
+            const p00 = row0 + x0 * 4, p10 = row0 + x1 * 4, p01 = row1 + x0 * 4, p11 = row1 + x1 * 4;
+            const w00 = Math.fround(wx0 * wy0), w10 = Math.fround(fx * wy0), w01 = Math.fround(wx0 * fy), w11 = Math.fround(fx * fy);
+            for (let c = 0; c < 3; c++) {
+                const v = (rgba[p00 + c] * w00 + rgba[p10 + c] * w10 + rgba[p01 + c] * w01 + rgba[p11 + c] * w11) / 255;
+                dst[(c === 0 ? rP : c === 1 ? gP : bP) + idx] = (v - MEAN[c]) * INV_STD[c];
+            }
+        }
+    }
+}
+
+function roundHalfEven(v) {
+    const f = Math.floor(v);
+    const d = v - f;
+    if (d > 0.5) return f + 1;
+    if (d < 0.5) return f;
+    return f % 2 === 0 ? f : f + 1;
+}
+
+function moveNetGeometry(w, h, maxSide) {
+    const scale = maxSide / Math.max(w, h);
+    const sw = w * scale;
+    const sh = h * scale;
+    const tw = Math.ceil(Math.ceil(sw) / 32) * 32;
+    const th = Math.ceil(Math.ceil(sh) / 32) * 32;
+    return { scale, tw, th, padX: (tw - sw) * 0.5, padY: (th - sh) * 0.5 };
+}
+
+function fillMoveNet(rgba, w, h, g, dst, masks) {
+    const inv = 1 / g.scale;
+    const hasMasks = masks.length > 0;
+    for (let dy = 0; dy < g.th; dy++) {
+        const sy = (dy + 0.5 - g.padY) * inv - 0.5;
+        const dstRow = dy * g.tw * 3;
+        if (sy < -0.5 || sy >= h - 0.5) {
+            dst.fill(0, dstRow, dstRow + g.tw * 3);
+            continue;
+        }
+        const syc = Math.min(Math.max(sy, 0), h - 1);
+        const y0 = Math.trunc(syc);
+        const y1 = Math.min(y0 + 1, h - 1);
+        const fy = syc - y0;
+        const wy0 = 1 - fy;
+        const row0 = y0 * w * 4;
+        const row1 = y1 * w * 4;
+        const ny = (syc + 0.5) / h;
+        for (let dx = 0; dx < g.tw; dx++) {
+            const sx = (dx + 0.5 - g.padX) * inv - 0.5;
+            const di = dstRow + dx * 3;
+            if (sx < -0.5 || sx >= w - 0.5) { dst[di] = 0; dst[di + 1] = 0; dst[di + 2] = 0; continue; }
+            const sxc = Math.min(Math.max(sx, 0), w - 1);
+            if (hasMasks && isMasked((sxc + 0.5) / w, ny, masks)) { dst[di] = 0; dst[di + 1] = 0; dst[di + 2] = 0; continue; }
+            const x0 = Math.trunc(sxc);
+            const x1 = Math.min(x0 + 1, w - 1);
+            const fx = sxc - x0;
+            const wx0 = 1 - fx;
+            const p00 = row0 + x0 * 4, p10 = row0 + x1 * 4, p01 = row1 + x0 * 4, p11 = row1 + x1 * 4;
+            const w00 = wx0 * wy0, w10 = fx * wy0, w01 = wx0 * fy, w11 = fx * fy;
+            for (let c = 0; c < 3; c++) {
+                dst[di + c] = roundHalfEven(rgba[p00 + c] * w00 + rgba[p10 + c] * w10 + rgba[p01 + c] * w01 + rgba[p11 + c] * w11);
+            }
+        }
+    }
+}
+
+// Decodes the frames with the given presentation times (microseconds) at full display size and calls
+// consume(ptsUs, rgba, w, h) in presentation order.
+async function forEachFullFrame(ptsList, consume) {
+    const index = new Map();
+    video.ptsUs.forEach((t, i) => index.set(t, i));
+    const wanted = [];
+    for (const t of ptsList) {
+        const i = index.get(t);
+        if (i === undefined) throw new Error(`No frame at ${t / 1e6} s.`);
+        wanted.push(i);
+    }
+    const { readId } = createRead([...new Set(wanted)], 0);
+    const rs = reads.get(readId);
+    try {
+        while (true) {
+            await pump(rs, 1);
+            if (rs.error) throw new Error(rs.error);
+            const f = rs.queue.shift();
+            if (!f) break;
+            await consume(Math.round(f.t * 1e6), f.pixels, f.w, f.h);
+        }
+    } finally {
+        endRead(readId);
+    }
+}
+
+async function runWasb(m) {
+    // onnxruntime-web 1.31.1: the WebGPU NHWC layout conversion gives wrong WASB heatmaps (max ~0.06 instead of
+    // ~0.86 on the same frames); the NCHW layout matches the WASM and native results.
+    const sess = await session('wasb_tennis.onnx', m.backend === 'webgpu' ? 'webgpu-nchw' : m.backend);
+    const triples = m.triples.map((tr) => ({ pts: tr.timestamps.map((t) => Math.round(t * 1e6)), from: tr.emitFrom, to: tr.emitTo }));
+    const uses = new Map();
+    for (const tr of triples) for (const t of tr.pts) uses.set(t, (uses.get(t) ?? 0) + 1);
+    const frames = new Map();
+    const input = new Float32Array(9 * WASB_PLANE);
+    const parts = [];
+    let next = 0;
+    let ms = 0;
+
+    const runReady = async () => {
+        while (next < triples.length && triples[next].pts.every((t) => frames.has(t))) {
+            const tr = triples[next++];
+            for (let k = 0; k < 3; k++) {
+                const f = frames.get(tr.pts[k]);
+                fillWasbFrame(f.rgba, f.w, f.h, input, k * 3 * WASB_PLANE, m.masks, m.crop);
+            }
+            const t0 = performance.now();
+            const out = await sess.run({ [sess.inputNames[0]]: new ort.Tensor('float32', input, [1, 9, WASB_H, WASB_W]) });
+            const tensor = out[sess.outputNames[0]];
+            const heat = await tensor.getData();
+            tensor.dispose?.();
+            ms += performance.now() - t0;
+            for (let slot = tr.from; slot < tr.to; slot++) {
+                const idx = [];
+                const val = [];
+                const base = slot * WASB_PLANE;
+                for (let i = 0; i < WASB_PLANE; i++) {
+                    const v = heat[base + i];
+                    if (v > m.threshold) { idx.push(i); val.push(v); }
+                }
+                parts.push(Int32Array.of(idx.length), Int32Array.from(idx), Float32Array.from(val));
+            }
+            for (const t of tr.pts) {
+                const left = uses.get(t) - 1;
+                uses.set(t, left);
+                if (left === 0) frames.delete(t);
+            }
+        }
+    };
+
+    await forEachFullFrame([...uses.keys()], async (t, rgba, w, h) => {
+        frames.set(t, { rgba, w, h });
+        await runReady();
+    });
+    await runReady();
+    if (next < triples.length) throw new Error(`Only ${next}/${triples.length} ball passes ran: frames missing.`);
+
+    let total = 0;
+    for (const p of parts) total += p.byteLength;
+    const packed = new Uint8Array(total);
+    let off = 0;
+    for (const p of parts) { packed.set(new Uint8Array(p.buffer, p.byteOffset, p.byteLength), off); off += p.byteLength; }
+    return { pixels: packed, inferenceMs: ms };
+}
+
+async function runPose(m) {
+    const sess = await session('movenet_multipose_lightning.onnx', m.backend);
+    const pts = m.timestamps.map((t) => Math.round(t * 1e6));
+    const results = new Map();
+    let ms = 0;
+    await forEachFullFrame(pts, async (t, rgba, w, h) => {
+        const g = moveNetGeometry(w, h, m.maxSide);
+        const input = new Int32Array(g.tw * g.th * 3);
+        fillMoveNet(rgba, w, h, g, input, m.masks);
+        const t0 = performance.now();
+        const out = await sess.run({ [sess.inputNames[0]]: new ort.Tensor('int32', input, [1, g.th, g.tw, 3]) });
+        const tensor = out[sess.outputNames[0]];
+        results.set(t, Float32Array.from(await tensor.getData()));
+        tensor.dispose?.();
+        ms += performance.now() - t0;
+    });
+    const per = 6 * 56;
+    const packed = new Float32Array(pts.length * per);
+    pts.forEach((t, k) => { const r = results.get(t); if (r) packed.set(r.subarray(0, per), k * per); });
+    return { pixels: new Uint8Array(packed.buffer), inferenceMs: ms };
+}
+
 const handlers = {
     open: (m) => openFile(m.file),
     beginRead: (m) => beginRead(m.start, m.end, m.targetFps, m.maxWidth),
     nextBatch: (m) => nextBatch(m.readId, m.maxFrames),
     endRead: (m) => endRead(m.readId),
-    decodeAudio: () => decodeAudio()
+    decodeAudio: () => decodeAudio(),
+    runWasb: (m) => runWasb(m),
+    runPose: (m) => runPose(m)
 };
 
 self.onmessage = async (e) => {

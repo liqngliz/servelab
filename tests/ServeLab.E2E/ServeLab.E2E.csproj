@@ -21,6 +21,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\ServeLab.Core\ServeLab.Core.csproj" />
     <ProjectReference Include="..\..\src\ServeLab.Pipeline\ServeLab.Pipeline.csproj" />
+    <ProjectReference Include="..\ServeLab.Validation\ServeLab.Validation.csproj" />
   </ItemGroup>
 
 </Project>

@@ -39,3 +39,4 @@ __pycache__/
 *.pth
 *.pt
 *.tar
+src/ServeLab.Web/wwwroot/models/

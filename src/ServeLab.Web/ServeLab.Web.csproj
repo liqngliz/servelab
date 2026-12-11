@@ -35,4 +35,16 @@
     <Copy SourceFiles="@(OrtFiles)" DestinationFolder="wwwroot\lib\ort" SkipUnchangedFiles="true" />
   </Target>
 
+  <!-- Model weights stay outside Git (THIRD_PARTY.md); copied into the site when present (HANDOFF.md milestone 4, D2). -->
+  <Target Name="CopyModelAssets" BeforeTargets="AssignTargetPaths;ResolveStaticWebAssetsInputs">
+    <PropertyGroup>
+      <ServeLabModelsDir>$(MSBuildProjectDirectory)\..\..\..\serve-app-handoff\servelab-data\models\</ServeLabModelsDir>
+    </PropertyGroup>
+    <ItemGroup>
+      <ModelFiles Include="$(ServeLabModelsDir)wasb_tennis.onnx" Condition="Exists('$(ServeLabModelsDir)wasb_tennis.onnx')" />
+      <ModelFiles Include="$(ServeLabModelsDir)movenet_multipose_lightning.onnx" Condition="Exists('$(ServeLabModelsDir)movenet_multipose_lightning.onnx')" />
+    </ItemGroup>
+    <Copy SourceFiles="@(ModelFiles)" DestinationFolder="wwwroot\models" SkipUnchangedFiles="true" />
+  </Target>
+
 </Project>

@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Microsoft.JSInterop;
+using ServeLab.Core.Detection;
 using ServeLab.Pipeline;
 
 namespace ServeLab.Shared.Media;
@@ -51,6 +52,65 @@ internal sealed class BrowserMediaFileSession(
     IJSObjectReference module, int sessionId, MediaFileInfo info, MediaReadOptions options) : IMediaFileSession
 {
     public MediaFileInfo Info { get; } = info;
+
+    public double InferenceMs { get; private set; }
+
+    public IBallDetector CreateBallDetector(float scoreThreshold = 0.5f, IReadOnlyList<NormalizedRect>? overlayMasks = null) =>
+        new BrowserBallDetector(this, scoreThreshold, overlayMasks ?? WasbBallCodec.DefaultOverlayMasks);
+
+    public IPoseDetector CreatePoseDetector(IReadOnlyList<NormalizedRect>? overlayMasks = null) =>
+        new BrowserPoseDetector(this, overlayMasks ?? WasbBallCodec.DefaultOverlayMasks);
+
+    internal sealed record WasbTriple(double[] Timestamps, int EmitFrom, int EmitTo);
+
+    // Runs the ball model on each triple; returns, per emitted slot in order, the heatmap pixels above threshold.
+    internal async Task<List<(int[] Index, float[] Value)>> RunWasbAsync(
+        IReadOnlyList<WasbTriple> triples, NormalizedRect? crop, IReadOnlyList<NormalizedRect> masks, float threshold, CancellationToken ct)
+    {
+        var meta = await module.InvokeAsync<InferenceResult>("runWasb", ct, sessionId, new
+        {
+            triples,
+            crop = crop is { } c ? new { x = c.X, y = c.Y, width = c.Width, height = c.Height } : null,
+            masks = masks.Select(m => new { x = m.X, y = m.Y, width = m.Width, height = m.Height }),
+            threshold,
+            backend = options.InferenceBackend
+        });
+        InferenceMs += meta.InferenceMs;
+        var bytes = await module.InvokeAsync<byte[]>("takePixels", ct, sessionId);
+        var slots = new List<(int[], float[])>();
+        var off = 0;
+        foreach (var t in triples)
+        {
+            for (var slot = t.EmitFrom; slot < t.EmitTo; slot++)
+            {
+                var n = BitConverter.ToInt32(bytes, off);
+                off += 4;
+                var idx = MemoryMarshal.Cast<byte, int>(bytes.AsSpan(off, n * 4)).ToArray();
+                off += n * 4;
+                var val = MemoryMarshal.Cast<byte, float>(bytes.AsSpan(off, n * 4)).ToArray();
+                off += n * 4;
+                slots.Add((idx, val));
+            }
+        }
+
+        return slots;
+    }
+
+    internal async Task<float[]> RunPoseAsync(IReadOnlyList<double> timestamps, IReadOnlyList<NormalizedRect> masks, int maxSide, CancellationToken ct)
+    {
+        var meta = await module.InvokeAsync<InferenceResult>("runPose", ct, sessionId, new
+        {
+            timestamps,
+            masks = masks.Select(m => new { x = m.X, y = m.Y, width = m.Width, height = m.Height }),
+            maxSide,
+            backend = options.InferenceBackend
+        });
+        InferenceMs += meta.InferenceMs;
+        var bytes = await module.InvokeAsync<byte[]>("takePixels", ct, sessionId);
+        return MemoryMarshal.Cast<byte, float>(bytes).ToArray();
+    }
+
+    private sealed record InferenceResult(double InferenceMs);
 
     public Task<VideoMetadata> ProbeAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult(new VideoMetadata(

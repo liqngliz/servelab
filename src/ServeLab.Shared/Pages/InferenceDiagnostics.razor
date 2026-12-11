@@ -1,0 +1,98 @@
+@page "/diagnostics/inference"
+@using System.Diagnostics
+@using System.Text.Json
+@using ServeLab.Core.Detection
+@inject IMediaFileOpener Opener
+@inject NavigationManager Nav
+
+<PageTitle>Model check - @ServeLabInfo.ProductName</PageTitle>
+
+<section class="sl-speedtest">
+    <h1>Model check</h1>
+    <p class="sl-mute">Runs the ball and pose models on the picked video on this device. Nothing is uploaded.</p>
+
+    <div class="sl-card sl-form">
+        <input id="inference-file" type="file" accept="video/mp4,video/quicktime,.mp4,.mov" />
+        <button class="sl-btn" disabled="@_busy" @onclick="RunAsync" data-testid="btn-inference-run">Run models</button>
+    </div>
+
+    <p data-testid="inference-status">@_status</p>
+
+    @if (_report is not null)
+    {
+        <pre class="sl-card" data-testid="inference-report">@_report</pre>
+    }
+</section>
+
+@code {
+    // Fixed crop for the crop-path check: centre half of the frame.
+    public static readonly NormalizedRect CheckCrop = new(0.25, 0.25, 0.5, 0.5);
+
+    private bool _busy;
+    private string _status = "Pick a video.";
+    private string? _report;
+
+    private async Task RunAsync()
+    {
+        _busy = true;
+        _report = null;
+        _status = "Running...";
+        StateHasChanged();
+        try
+        {
+            var query = new Uri(Nav.Uri).Query;
+            var backend = System.Text.RegularExpressions.Regex.Match(query, "backend=([a-z-]+)") is { Success: true } m ? m.Groups[1].Value : "webgpu";
+            var sw = Stopwatch.StartNew();
+            await using var session = await Opener.OpenAsync("inference-file",
+                new MediaReadOptions(MaxPixelWidth: 64, FramesPerBatch: 64, InferenceBackend: backend));
+            if (!session.Info.Supported)
+            {
+                _report = JsonSerializer.Serialize(new { error = session.Info.Error });
+                _status = "Done: unsupported.";
+                return;
+            }
+
+            var frames = new List<VideoFrame>();
+            await foreach (var f in session.ReadFramesAsync())
+                frames.Add(f);
+            // Every 6th native frame: identical frames on both sides (a 5 fps read can pick a neighbouring frame).
+            var posesFrames = frames.Where((_, i) => i % 6 == 0).ToList();
+
+            var ball = session.CreateBallDetector();
+            var tBall = Stopwatch.StartNew();
+            var candidates = await ball.DetectBallCandidatesAsync(frames, 3, 0.42f);
+            var ballMs = tBall.ElapsedMilliseconds;
+            var crop = await ball.DetectBallInCropAsync(frames, CheckCrop, 2, 0.30f);
+            var tPose = Stopwatch.StartNew();
+            var poses = await session.CreatePoseDetector().DetectPoseAsync(posesFrames);
+            var poseMs = tPose.ElapsedMilliseconds;
+
+            _report = JsonSerializer.Serialize(new
+            {
+                backend,
+                frames = frames.Count,
+                candidates = candidates.Select(d => new[] { d.FrameIndex, d.TimestampSeconds, d.X, d.Y, d.Confidence }),
+                crop = crop.Select(d => new[] { d.FrameIndex, d.TimestampSeconds, d.X, d.Y, d.Confidence }),
+                poses = poses.Select(p => new
+                {
+                    t = p.TimestampSeconds,
+                    score = p.Confidence,
+                    keypoints = p.People is { Count: > 0 } people ? people[0].Keypoints.Select(k => new[] { k.X, k.Y, k.Score }) : null
+                }),
+                ballMs,
+                poseMs,
+                totalMs = sw.ElapsedMilliseconds
+            });
+            _status = "Done.";
+        }
+        catch (Exception ex)
+        {
+            _report = JsonSerializer.Serialize(new { error = ex.ToString() });
+            _status = "Done: error.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

@@ -88,3 +88,19 @@ export function closeSession(sessionId) {
     session.worker.terminate();
     sessions.delete(sessionId);
 }
+
+// Ball model passes; packed sparse heatmaps are fetched with takePixels.
+export async function runWasb(sessionId, request) {
+    const session = sessions.get(sessionId);
+    const r = await call(session, 'runWasb', request);
+    session.lastPixels = r.pixels;
+    return { inferenceMs: r.inferenceMs };
+}
+
+// Pose model, one output (6 x 56 floats) per frame; fetched with takePixels.
+export async function runPose(sessionId, request) {
+    const session = sessions.get(sessionId);
+    const r = await call(session, 'runPose', request);
+    session.lastPixels = r.pixels;
+    return { inferenceMs: r.inferenceMs };
+}

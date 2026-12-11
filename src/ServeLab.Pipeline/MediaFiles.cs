@@ -21,12 +21,19 @@ public sealed record MediaFileInfo(
 
 /// <param name="MaxPixelWidth">Frames are downscaled to at most this display width; 0 keeps full size.</param>
 /// <param name="FramesPerBatch">Frames per interop call.</param>
-public sealed record MediaReadOptions(int MaxPixelWidth = 0, int FramesPerBatch = 16, int AudioSampleRateHz = 48000);
+/// <param name="InferenceBackend">onnxruntime-web execution provider: "webgpu" or "wasm".</param>
+public sealed record MediaReadOptions(int MaxPixelWidth = 0, int FramesPerBatch = 16, int AudioSampleRateHz = 48000, string InferenceBackend = "webgpu");
 
 /// <summary>An opened video file: frames (IVideoSource) and its audio track (IAudioSource), mono float PCM.</summary>
 public interface IMediaFileSession : IVideoSource, IAudioSource
 {
     MediaFileInfo Info { get; }
+
+    /// <summary>Ball detector that runs on this file's frames at full resolution, whatever MaxPixelWidth the frames carry.</summary>
+    IBallDetector CreateBallDetector(float scoreThreshold = 0.5f, IReadOnlyList<ServeLab.Core.Detection.NormalizedRect>? overlayMasks = null);
+
+    /// <summary>Pose detector that runs on this file's frames at full resolution.</summary>
+    IPoseDetector CreatePoseDetector(IReadOnlyList<ServeLab.Core.Detection.NormalizedRect>? overlayMasks = null);
 }
 
 public interface IMediaFileOpener
