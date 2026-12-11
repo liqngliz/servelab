@@ -33,11 +33,15 @@
         </div>
 
         <div class="sl-field">
-            <label for="speedtest-model-file"><strong>Ball detector ONNX model (wasb_tennis.onnx)</strong></label>
+            <label for="speedtest-model-file"><strong>Ball detector model (optional)</strong></label>
             <input id="speedtest-model-file" type="file" accept=".onnx" @onchange="OnFilesChanged" />
             @if (_modelFile is not null)
             {
                 <small>@_modelFile.Name (@((_modelFile.SizeBytes / (1024.0 * 1024.0)).ToString("F2")) MB)</small>
+            }
+            else
+            {
+                <small data-testid="model-built-in">Uses the built-in wasb_tennis.onnx. Pick a file only to test a different model.</small>
             }
         </div>
 

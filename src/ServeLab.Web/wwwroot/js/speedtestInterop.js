@@ -51,13 +51,28 @@ export function runDecodeBenchmark(videoInputId) {
     });
 }
 
-export function runInferenceBenchmark(modelInputId, backend, passes = 10, warmupPasses = 2) {
-    const modelFile = getSelectedFile(modelInputId);
+// The ball detector shipped with the site (wwwroot/models), used when no file is picked.
+const BUILT_IN_MODEL = new URL('../models/wasb_tennis.onnx', import.meta.url);
+
+async function builtInModel() {
+    const res = await fetch(BUILT_IN_MODEL);
+    if (!res.ok) {
+        throw new Error(`Built-in model not available (HTTP ${res.status}). Pick an ONNX model file instead.`);
+    }
+    return await res.blob();
+}
+
+export async function runInferenceBenchmark(modelInputId, backend, passes = 10, warmupPasses = 2) {
+    let modelFile = getSelectedFile(modelInputId);
     if (!modelFile) {
-        return Promise.resolve({ backend, available: false, error: 'Pick an ONNX model file (.onnx) first.' });
+        try {
+            modelFile = await builtInModel();
+        } catch (err) {
+            return { backend, available: false, error: err.message };
+        }
     }
 
-    return new Promise((resolve, reject) => {
+    return await new Promise((resolve, reject) => {
         const worker = new Worker(new URL('./inferenceWorker.js', import.meta.url), { type: 'module' });
         worker.onmessage = (e) => {
             worker.terminate();

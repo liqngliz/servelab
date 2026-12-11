@@ -16,7 +16,7 @@ public sealed class SpeedTestE2ETests(ServeLabWebFixture fixture, ITestOutputHel
         var modelPath = Path.Combine(dataRoot, "models", "wasb_tennis.onnx");
 
         Assert.True(File.Exists(videoPath), $"Missing 1080p30 test clip at {videoPath}. Run ServeLab.Validation first.");
-        Assert.True(File.Exists(modelPath), $"Missing WASB ONNX model at {modelPath}.");
+        Assert.True(File.Exists(modelPath), $"Missing WASB ONNX model at {modelPath} (copied to wwwroot/models at build).");
 
         var page = await fixture.Browser.NewPageAsync();
         try
@@ -41,7 +41,8 @@ public sealed class SpeedTestE2ETests(ServeLabWebFixture fixture, ITestOutputHel
             await page.Locator("[data-testid='capabilities']").WaitForAsync(new LocatorWaitForOptions { Timeout = 15_000 });
 
             await page.Locator("#speedtest-video-file").SetInputFilesAsync(videoPath);
-            await page.Locator("#speedtest-model-file").SetInputFilesAsync(modelPath);
+            // No model picked: the page uses the built-in wasb_tennis.onnx shipped under wwwroot/models.
+            await Assertions.Expect(page.Locator("[data-testid='model-built-in']")).ToBeVisibleAsync();
             await page.Locator("[data-testid='btn-run-all']").ClickAsync();
 
             await page.Locator("[data-testid='status']")
