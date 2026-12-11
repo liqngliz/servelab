@@ -1,0 +1,76 @@
+using ServeLab.Core.Physics;
+using ServeLab.Pipeline;
+
+namespace ServeLab.Core.Tests;
+
+public sealed class ServeSetSeedsTests
+{
+    private static ServeMeasurement Serve(double speed, double spin, double height, double? bounceFromNet, ServeNumber number = ServeNumber.First,
+        CourtEnd end = CourtEnd.Near, bool netFault = false) =>
+        new(
+            Serve: new DetectedServe(0, 1, 2, end, number, 0.9),
+            SpeedKmh: speed,
+            LaunchAngleDeg: -2.0,
+            SpinRpm: spin,
+            ContactHeightM: height,
+            BounceFromNetM: bounceFromNet,
+            BounceFromCentreM: 1.0,
+            Result: ServeResult.In,
+            TrackingCoverage: 0.9,
+            CalibrationResidualPx: 1.0,
+            SpeedErrorBarKmh: 3.0,
+            LaunchAngleErrorBarDeg: 0.3,
+            SpinErrorBarRpm: 300,
+            TopspinRpm: spin,
+            IsNetFault: netFault);
+
+    [Fact]
+    public void Seed_UsesMediansDropsSpeedOutliersAndIgnoresNetFaultsForDepth()
+    {
+        var serves = new[]
+        {
+            Serve(150, 1000, 2.6, 5.0),
+            Serve(160, 1200, 2.7, 4.0),
+            Serve(155, 1100, 2.65, 6.0),
+            Serve(90, 3000, 2.2, 3.0),            // > 30% below the median of the others: left out
+            Serve(158, 900, 2.68, 0.0, netFault: true)
+        };
+
+        var seed = ServeSetSeeds.Seed("All serves", serves)!;
+
+        Assert.Equal(4, seed.ServeCount);
+        Assert.Equal(1, seed.DroppedCount);
+        Assert.Equal(156.5, seed.SpeedKmh, 6);
+        Assert.Equal(1050, seed.TopspinRpm!.Value, 6);
+        Assert.Equal(2.665, seed.ContactHeightM!.Value, 6);
+        // Depth inside the service line = 6.40 m - bounce from net, median over the 3 serves that cleared the net.
+        Assert.Equal(PhysicsConstants.XServiceLine - PhysicsConstants.XNet - 5.0, seed.DepthInsideServiceLineM!.Value, 6);
+        Assert.True(seed.ScatterUncertain);
+
+        var state = seed.ApplyTo(ServeLabState.Default);
+        Assert.Equal(156.5, state.SpeedKmh, 6);
+        Assert.Equal(ServeLabState.Default.SurfaceKey, state.SurfaceKey);
+        Assert.Equal(ServeLabState.Default.BehindBaselineM, state.BehindBaselineM);
+    }
+
+    [Fact]
+    public void FromResult_SplitsFirstAndSecondServesAndSkipsFarEndAndRemoved()
+    {
+        var measurements = new[]
+        {
+            Serve(180, 800, 2.7, 5.0), Serve(185, 700, 2.7, 5.2),
+            Serve(130, 2500, 2.6, 4.0, ServeNumber.Second), Serve(135, 2600, 2.6, 4.2, ServeNumber.Second),
+            Serve(200, 500, 2.7, 5.0, end: CourtEnd.Far),
+            Serve(120, 2400, 2.6, 4.0, ServeNumber.Second)
+        };
+        var meta = new VideoMetadata("v", 1920, 1080, 30, 60, "h264", 0, 48000, 1, true);
+        var result = new VideoAnalysisResult(meta, measurements.Select(m => m.Serve).ToList(), measurements);
+
+        var seeds = ServeSetSeeds.FromResult(result, removed: new HashSet<int> { 5 });
+
+        Assert.Equal(["All serves", "1st serves", "2nd serves"], seeds.Select(s => s.Label));
+        Assert.Equal(4, seeds[0].ServeCount);
+        Assert.Equal(182.5, seeds[1].SpeedKmh, 6);
+        Assert.Equal(132.5, seeds[2].SpeedKmh, 6);
+    }
+}

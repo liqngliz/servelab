@@ -28,6 +28,60 @@
         </div>
     </div>
 
+    <VideoImport OnAnalysed="OnVideoAnalysedAsync" />
+
+    @if (_seed is { } seed)
+    {
+        <section class="lab-video-results" aria-labelledby="seed-title" data-testid="seed-panel">
+            <h2 id="seed-title">Your serves</h2>
+            @if (_seeds.Count > 1)
+            {
+                <div class="lab-presets" aria-label="Serve type">
+                    @foreach (var s in _seeds)
+                    {
+                        var choice = s;
+                        <button class="lab-chip" aria-pressed="@(ReferenceEquals(s, seed) ? "true" : "false")" @onclick="() => SelectSeed(choice)">@s.Label</button>
+                    }
+                </div>
+            }
+            <p data-testid="seed-summary">
+                Median of @seed.ServeCount serve@(seed.ServeCount == 1 ? "" : "s")@(seed.DroppedCount > 0 ? $" ({seed.DroppedCount} left out: speed more than 30% from the others)" : "").
+                All values below are editable; Reset brings them back.
+            </p>
+            <dl class="lab-speeds" aria-label="Measured starting values">
+                <div>
+                    <dt>Impact speed</dt>
+                    <dd id="seed-speed">@FormatSpeed(seed.SpeedKmh)</dd>
+                </div>
+                <div>
+                    <dt>Spin</dt>
+                    <dd id="seed-spin">@(seed.TopspinRpm is { } rpm ? $"{F0(rpm)} rpm" : "Not measured")</dd>
+                    @if (seed.SpinRough)
+                    {
+                        <dd class="lab-speed-detail">Rough: video quality limits spin</dd>
+                    }
+                </div>
+                <div>
+                    <dt>Contact height</dt>
+                    <dd id="seed-height">@(seed.ContactHeightM is { } h ? $"{F2(h)} m" : "Not measured")</dd>
+                </div>
+                <div>
+                    <dt>Landing depth</dt>
+                    <dd id="seed-depth">@(seed.DepthInsideServiceLineM is { } d ? $"{F2(d)} m inside the service line" : "No serve cleared the net")</dd>
+                </div>
+                <div>
+                    <dt>Aim scatter</dt>
+                    <dd id="seed-scatter">@(seed.AimScatterDeg is { } sc ? $"±{F2(sc)}°" : "Not measured")</dd>
+                    @if (seed.AimScatterDeg is not null && seed.ScatterUncertain)
+                    {
+                        <dd class="lab-speed-detail">Uncertain: needs about 25 serves</dd>
+                    }
+                </div>
+            </dl>
+            <button class="lab-chip" @onclick="ClearVideoSeedAsync" data-testid="btn-clear-seed">Back to my own settings</button>
+        </section>
+    }
+
     @if (_appliedVideoServe is { } measurement)
     {
         <section class="lab-video-results" aria-labelledby="video-results-title">
@@ -451,6 +505,8 @@
     private readonly List<PinnedServe> _pins = [];
     private int _bounceWeightPercent = ServeTravelCalibration.DefaultBounceWeightPercent;
     private ServeMeasurement? _appliedVideoServe;
+    private IReadOnlyList<ServeSetSeed> _seeds = [];
+    private ServeSetSeed? _seed;
     private ServeLabState? _manualStateBeforeVideo;
     private double? _videoFps;
     private string TravelBlendText => $"{100 - _bounceWeightPercent}% travel · {_bounceWeightPercent}% bounce";
@@ -549,9 +605,38 @@
             _sweep = ServeLabSolver.ComputeStandingBackSweep(_state, _sol.Window);
     }
 
+    private Task OnVideoAnalysedAsync(VideoAnalysisResult result)
+    {
+        _seeds = ServeSetSeeds.FromResult(result);
+        if (_seeds.Count == 0)
+            return Task.CompletedTask;
+        _videoFps = result.Metadata.NominalFps is > 0 and < double.PositiveInfinity ? result.Metadata.NominalFps : null;
+        SelectSeed(_seeds[0]);
+        return Task.CompletedTask;
+    }
+
+    // Measured values on Serve Lab defaults (HANDOFF.md section 4: other controls start from the defaults).
+    private void SelectSeed(ServeSetSeed seed)
+    {
+        if (_seed is null)
+            _manualStateBeforeVideo ??= _state;
+        _seed = seed;
+        _bounceWeightPercent = ServeTravelCalibration.SuggestBounceWeightPercent(_videoFps);
+        Boot(seed.ApplyTo(ServeLabState.Default));
+    }
+
+    private Task ClearVideoSeedAsync()
+    {
+        _seed = null;
+        _seeds = [];
+        Boot(_manualStateBeforeVideo ?? ServeLabState.Default);
+        _manualStateBeforeVideo = null;
+        return SaveAsync();
+    }
+
     private async Task SaveAsync()
     {
-        if (_appliedVideoServe is not null)
+        if (_appliedVideoServe is not null || _seed is not null)
             return;
 
         try
@@ -595,14 +680,20 @@
     {
         try
         {
-            await JS.InvokeVoidAsync("localStorage.removeItem", StorageKey);
+            // With video values on screen, Reset goes back to the measured values and keeps the saved manual settings.
+            if (_seed is null)
+                await JS.InvokeVoidAsync("localStorage.removeItem", StorageKey);
         }
         catch (JSException)
         {
         }
 
         _bounceWeightPercent = ServeTravelCalibration.SuggestBounceWeightPercent(_videoFps);
-        if (_appliedVideoServe is { } measurement)
+        if (_seed is { } seed)
+        {
+            Boot(seed.ApplyTo(ServeLabState.Default));
+        }
+        else if (_appliedVideoServe is { } measurement)
         {
             _manualStateBeforeVideo = ServeLabState.Default;
             Boot(ApplyVideoMeasurements(ServeLabState.Default, measurement));

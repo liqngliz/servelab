@@ -253,6 +253,45 @@
     margin-bottom: 18px;
 }
 
+.lab-import {
+    margin-bottom: 18px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+}
+
+.lab-import h2 {
+    margin: 0 0 4px;
+}
+
+.lab-import-note,
+.lab-import-status,
+.lab-import small {
+    color: var(--mute);
+    font-size: 13px;
+    margin: 4px 0;
+}
+
+.lab-import-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.lab-import progress {
+    width: 100%;
+    margin-top: 8px;
+}
+
+[data-testid="seed-panel"] .lab-speeds {
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+}
+
+[data-testid="seed-panel"] > .lab-chip {
+    margin-top: 10px;
+}
+
 .lab-speed-warning {
     color: var(--mute);
     font-size: 13px;

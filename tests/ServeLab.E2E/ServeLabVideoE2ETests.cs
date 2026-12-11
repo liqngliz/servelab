@@ -1,0 +1,81 @@
+using System.Globalization;
+using System.Text.Json;
+using Microsoft.Playwright;
+using ServeLab.Validation;
+
+namespace ServeLab.E2E;
+
+/// <summary>
+/// Serve Lab seeded from a video: pick a clip on /lab, analyse on the device, the starting values equal the
+/// pipeline output (/diagnostics/pipeline on the same clip); cancel; back to the manual settings.
+/// </summary>
+[Collection(WebAppCollection.Name)]
+public sealed class ServeLabVideoE2ETests(ServeLabWebFixture fixture)
+{
+    private static readonly LocatorWaitForOptions Long = new() { Timeout = 900_000 };
+
+    [Fact]
+    [Trait("Category", "FullDataset")]
+    public async Task ServeLab_PickClip_StartsFromMeasuredValues()
+    {
+        var paths = ValidationPaths.Discover();
+        var clip = Directory.GetFiles(paths.ClipsBlurredDir, "practice_01_*.mp4").Single();
+        var page = await fixture.Browser.NewPageAsync();
+        try
+        {
+            await page.GotoAsync($"{fixture.BaseUrl}/diagnostics/pipeline?mode=clip", new PageGotoOptions { WaitUntil = WaitUntilState.NetworkIdle });
+            await page.Locator("#pipeline-file").SetInputFilesAsync(clip);
+            await page.Locator("[data-testid='btn-pipeline-run']").ClickAsync();
+            await page.Locator("[data-testid='pipeline-status']").Filter(new() { HasTextRegex = new("^Done") }).WaitForAsync(Long);
+            using var doc = JsonDocument.Parse(await page.Locator("[data-testid='pipeline-report']").InnerTextAsync());
+            var r = doc.RootElement.GetProperty("result");
+            var speed = r.GetProperty("SpeedKmh").GetDouble();
+            var height = r.GetProperty("ContactHeightM").GetDouble();
+
+            await page.GotoAsync($"{fixture.BaseUrl}/lab", new PageGotoOptions { WaitUntil = WaitUntilState.NetworkIdle });
+            await Assertions.Expect(page.Locator("[data-testid='privacy-note']")).ToContainTextAsync("never uploaded");
+            var manualSpeed = await page.Locator("#impact-speed").InnerTextAsync();
+            await page.Locator("#lab-video-file").SetInputFilesAsync(clip);
+            await page.Locator("[data-testid='btn-analyse']").ClickAsync();
+            await page.Locator("[data-testid='seed-panel']").WaitForAsync(Long);
+
+            var expected = $"{speed.ToString("F1", CultureInfo.InvariantCulture)} km/h";
+            await Assertions.Expect(page.Locator("#seed-speed")).ToContainTextAsync(expected);
+            await Assertions.Expect(page.Locator("#impact-speed")).ToContainTextAsync(expected);
+            await Assertions.Expect(page.Locator("#seed-height")).ToContainTextAsync($"{height.ToString("F2", CultureInfo.InvariantCulture)} m");
+            await Assertions.Expect(page.Locator("[data-testid='seed-summary']")).ToContainTextAsync("Median of 1 serve");
+
+            await page.Locator("[data-testid='btn-clear-seed']").ClickAsync();
+            await Assertions.Expect(page.Locator("[data-testid='seed-panel']")).ToHaveCountAsync(0);
+            await Assertions.Expect(page.Locator("#impact-speed")).ToHaveTextAsync(manualSpeed);
+        }
+        finally
+        {
+            await page.CloseAsync();
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "FullDataset")]
+    public async Task ServeLab_AnalyseFullVideo_CanBeCancelled()
+    {
+        var paths = ValidationPaths.Discover();
+        var video = Path.Combine(paths.FullVideosDir, "d1-match_full_blurred.mp4");
+        var page = await fixture.Browser.NewPageAsync();
+        try
+        {
+            await page.GotoAsync($"{fixture.BaseUrl}/lab", new PageGotoOptions { WaitUntil = WaitUntilState.NetworkIdle });
+            await page.Locator("#lab-video-file").SetInputFilesAsync(video);
+            await page.Locator("[data-testid='btn-analyse']").ClickAsync();
+            await page.Locator("[data-testid='import-status']").Filter(new() { HasTextRegex = new("Finding serves") }).WaitForAsync(Long);
+            await page.Locator("[data-testid='btn-cancel']").ClickAsync();
+            await Assertions.Expect(page.Locator("[data-testid='import-status']")).ToHaveTextAsync("Cancelled.", new() { Timeout = 60_000 });
+            await Assertions.Expect(page.Locator("[data-testid='seed-panel']")).ToHaveCountAsync(0);
+            await Assertions.Expect(page.Locator("[data-testid='btn-analyse']")).ToBeEnabledAsync();
+        }
+        finally
+        {
+            await page.CloseAsync();
+        }
+    }
+}

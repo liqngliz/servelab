@@ -1,0 +1,108 @@
+@using System.Diagnostics
+@using ServeLab.Core.Detection
+@implements IDisposable
+@inject IMediaFileOpener Opener
+
+<section class="lab-import" aria-labelledby="import-title">
+    <h2 id="import-title">Start from your video</h2>
+    <p class="lab-import-note" data-testid="privacy-note">Your video is analysed on this device and never uploaded.</p>
+    <div class="lab-import-row">
+        <input id="lab-video-file" type="file" accept="video/mp4,video/quicktime,.mp4,.mov" disabled="@(_cts is not null)" aria-label="Video of your serves" />
+        <button class="lab-chip" disabled="@(_cts is not null)" @onclick="RunAsync" data-testid="btn-analyse">Analyse</button>
+        @if (_cts is not null)
+        {
+            <button class="lab-chip" @onclick="Cancel" data-testid="btn-cancel">Cancel</button>
+        }
+    </div>
+    @if (_cts is not null)
+    {
+        <progress max="1" value="@_fraction" data-testid="import-progress"></progress>
+        <small>Keep this tab open until it finishes.</small>
+    }
+    <p class="lab-import-status" data-testid="import-status" aria-live="polite">@_status</p>
+</section>
+
+@code {
+    // Clips up to this length are analysed as one serve; longer videos go through serve detection.
+    private const double SingleServeMaxSeconds = 12.0;
+    private const int SignatureFrameWidth = 640;
+
+    [Parameter] public EventCallback<VideoAnalysisResult> OnAnalysed { get; set; }
+
+    private CancellationTokenSource? _cts;
+    private double _fraction;
+    private string _status = "Film 5 to 10 serves from behind the baseline you serve from, then pick the video.";
+
+    private async Task RunAsync()
+    {
+        _cts = new CancellationTokenSource();
+        var ct = _cts.Token;
+        _fraction = 0;
+        _status = "Opening the video...";
+        StateHasChanged();
+        try
+        {
+            var sw = Stopwatch.StartNew();
+            await using var session = await Opener.OpenAsync("lab-video-file",
+                new MediaReadOptions(MaxPixelWidth: SignatureFrameWidth, FramesPerBatch: 16, FullRatePixels: false), ct);
+            if (!session.Info.Supported)
+            {
+                _status = session.Info.Error ?? "This video cannot be read in this browser.";
+                return;
+            }
+
+            var ball = session.CreateBallDetector(WasbBallCodec.DefaultScoreThreshold);
+            var pose = session.CreatePoseDetector();
+            var progress = new UiProgress(this);
+            var pipeline = new ServeAnalysisPipeline(
+                new ServeDetector(pose, ball, progress: progress), session.CreateCourtDetector(), ball, pose, progress: progress);
+
+            VideoAnalysisResult result;
+            if (session.Info.DurationSeconds <= SingleServeMaxSeconds)
+            {
+                var m = await pipeline.AnalyzeServeClipAsync(session, session, ct);
+                result = new VideoAnalysisResult(await session.ProbeAsync(ct), [m.Serve], [m]);
+            }
+            else
+            {
+                result = await pipeline.AnalyzeVideoAsync(session, session, ct);
+            }
+
+            var measured = result.Measurements.Count(m => m.Serve.ServerEnd == CourtEnd.Near && m.SpeedKmh is > 0);
+            _status = measured switch
+            {
+                0 when result.Measurements.FirstOrDefault()?.CallDetail is { Length: > 0 } detail => $"No serve measured: {detail}",
+                0 => "No serve from the near baseline was measured. Film from behind the baseline you serve from, with the whole court in view.",
+                _ => $"Measured {measured} serve{(measured == 1 ? "" : "s")} in {sw.Elapsed.TotalSeconds:F0} s."
+            };
+            await OnAnalysed.InvokeAsync(result);
+        }
+        catch (OperationCanceledException)
+        {
+            _status = "Cancelled.";
+        }
+        catch (Exception ex)
+        {
+            _status = $"The analysis failed: {ex.Message}";
+        }
+        finally
+        {
+            _cts?.Dispose();
+            _cts = null;
+        }
+    }
+
+    private void Cancel() => _cts?.Cancel();
+
+    public void Dispose() => _cts?.Cancel();
+
+    private sealed class UiProgress(VideoImport owner) : IProgress<AnalysisProgress>
+    {
+        public void Report(AnalysisProgress value)
+        {
+            owner._status = $"{value.Stage}... {value.Fraction:P0}";
+            owner._fraction = value.Fraction;
+            _ = owner.InvokeAsync(owner.StateHasChanged);
+        }
+    }
+}

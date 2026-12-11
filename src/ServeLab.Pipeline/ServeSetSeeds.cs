@@ -1,0 +1,134 @@
+using ServeLab.Core.Detection;
+using ServeLab.Core.Analysis;
+using ServeLab.Core.Physics;
+
+namespace ServeLab.Pipeline;
+
+/// <summary>
+/// Serve Lab starting values from one serve type of an upload (HANDOFF.md section 4, "After an upload").
+/// Null values keep the Serve Lab default.
+/// </summary>
+public sealed record ServeSetSeed(
+    string Label,
+    int ServeCount,
+    int DroppedCount,
+    double SpeedKmh,
+    double? TopspinRpm,
+    double? ContactHeightM,
+    double? DepthInsideServiceLineM,
+    double? AimScatterDeg,
+    bool ScatterUncertain,
+    bool SpinRough,
+    IReadOnlyList<ServeMeasurement> Serves)
+{
+    public ServeLabState ApplyTo(ServeLabState state)
+    {
+        static double Fit(double? value, double current, double min, double max) =>
+            value is { } v && double.IsFinite(v) ? Math.Clamp(v, min, max) : current;
+
+        return state with
+        {
+            SpeedKmh = Fit(SpeedKmh, state.SpeedKmh, 40, 250),
+            SpinRpm = Fit(TopspinRpm, state.SpinRpm, -1500, 5000),
+            ContactHeightM = Fit(ContactHeightM, state.ContactHeightM, 1.8, 3.3),
+            DepthInsideServiceLineM = Fit(DepthInsideServiceLineM, state.DepthInsideServiceLineM, 0, 6),
+            AimScatterDeg = Fit(AimScatterDeg, state.AimScatterDeg, 0.25, 3)
+        };
+    }
+}
+
+public static class ServeSetSeeds
+{
+    /// <summary>Serves whose speed is more than this fraction from the median of the others are dropped.</summary>
+    public const double MaxSpeedDeviation = 0.30;
+
+    private const double ServiceBoxLengthM = PhysicsConstants.XServiceLine - PhysicsConstants.XNet;
+
+    /// <summary>
+    /// Seeds for "All serves" and, when at least 2 of each are labelled, "1st serves" and "2nd serves".
+    /// Uses near-end serves with a fitted speed, minus the ones in <paramref name="removed"/> (indices into
+    /// result.Measurements, from serve review).
+    /// </summary>
+    public static IReadOnlyList<ServeSetSeed> FromResult(VideoAnalysisResult result, IReadOnlySet<int>? removed = null)
+    {
+        var usable = result.Measurements
+            .Where((m, i) => removed?.Contains(i) != true && m.Serve.ServerEnd == CourtEnd.Near && m.SpeedKmh is > 0)
+            .ToList();
+        var spinRough = result.Quality?.ShowSpinAsCategoryOnly == true;
+
+        var first = usable.Where(m => m.Serve.ServeNumber == ServeNumber.First).ToList();
+        var second = usable.Where(m => m.Serve.ServeNumber == ServeNumber.Second).ToList();
+        if (first.Count < 2 || second.Count < 2)
+            return Seed("All serves", usable, spinRough) is { } only ? [only] : [];
+
+        // The 30% rule applies within a serve type; "All serves" joins what each type kept.
+        var s1 = Seed("1st serves", first, spinRough)!;
+        var s2 = Seed("2nd serves", second, spinRough)!;
+        var rest = usable.Except(first).Except(second).ToList();
+        var all = Seed("All serves", [.. s1.Serves, .. s2.Serves, .. rest], spinRough, dropOutliers: false)!;
+        return [all with { DroppedCount = s1.DroppedCount + s2.DroppedCount }, s1, s2];
+    }
+
+    public static ServeSetSeed? Seed(string label, IReadOnlyList<ServeMeasurement> serves, bool spinRough = false, bool dropOutliers = true)
+    {
+        if (serves.Count == 0)
+            return null;
+
+        // Drop serves more than 30% from the median speed of the others.
+        var kept = !dropOutliers ? serves.ToList() : serves.Where((m, i) =>
+        {
+            var others = serves.Where((_, j) => j != i).Select(o => o.SpeedKmh!.Value).ToList();
+            if (others.Count == 0) return true;
+            var med = Median(others)!.Value;
+            return Math.Abs(m.SpeedKmh!.Value - med) <= MaxSpeedDeviation * med;
+        }).ToList();
+        if (kept.Count == 0)
+            kept = serves.ToList();
+
+        var cleared = kept.Where(m => !m.IsNetFault && m.BounceFromNetM is > 0.05).ToList();
+        var samples = kept.Select(ToSample).ToList();
+        var stats = samples.Count >= 2 ? SessionAnalyzer.Compute(samples).AllServes : null;
+
+        return new ServeSetSeed(
+            Label: label,
+            ServeCount: kept.Count,
+            DroppedCount: serves.Count - kept.Count,
+            SpeedKmh: Median(kept.Select(m => m.SpeedKmh!.Value))!.Value,
+            TopspinRpm: Median(kept.Where(m => m.TopspinRpm.HasValue).Select(m => m.TopspinRpm!.Value)),
+            ContactHeightM: Median(kept.Where(m => m.ContactHeightM.HasValue).Select(m => m.ContactHeightM!.Value)),
+            DepthInsideServiceLineM: Median(cleared.Select(m => ServiceBoxLengthM - m.BounceFromNetM!.Value)),
+            AimScatterDeg: stats is { TrueScatterDeg: > 0 } ? stats.TrueScatterDeg : null,
+            ScatterUncertain: stats?.IsScatterUncertain ?? true,
+            SpinRough: spinRough,
+            Serves: kept);
+    }
+
+    public static double? Median(IEnumerable<double> values)
+    {
+        var v = values.Where(double.IsFinite).Order().ToArray();
+        if (v.Length == 0) return null;
+        return v.Length % 2 == 1 ? v[v.Length / 2] : 0.5 * (v[v.Length / 2 - 1] + v[v.Length / 2]);
+    }
+
+    private static AnalyzedServeSample ToSample(ServeMeasurement m) => new(
+        ServeNumber: m.Serve.ServeNumber switch
+        {
+            ServeNumber.First => DetectedServeNumber.First,
+            ServeNumber.Second => DetectedServeNumber.Second,
+            _ => DetectedServeNumber.Unknown
+        },
+        SpeedKmh: m.SpeedKmh ?? 0,
+        SpeedSigmaKmh: m.SpeedErrorBarKmh ?? 0,
+        LaunchAngleDeg: m.LaunchAngleDeg ?? 0,
+        LaunchAngleSigmaDeg: m.LaunchAngleErrorBarDeg ?? 0,
+        TopspinRpm: m.TopspinRpm ?? 0,
+        SidespinRpm: m.SidespinRpm ?? 0,
+        SpinSigmaRpm: m.SpinErrorBarRpm ?? 0,
+        ContactHeightM: m.ContactHeightM ?? 0,
+        BounceFromNetM: m.BounceFromNetM,
+        BounceFromCentreM: m.BounceFromCentreM,
+        IsIn: m.Result == ServeResult.In,
+        IsNetFault: m.IsNetFault,
+        CallDetail: m.CallDetail ?? string.Empty,
+        ClearedNet: !m.IsNetFault && m.BounceFromNetM is > 0.05);
+}
