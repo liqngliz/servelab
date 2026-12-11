@@ -31,7 +31,7 @@ public sealed class ServeLabParityE2ETests(ServeLabWebFixture fixture, ITestOutp
             blazorPage.Console += (_, msg) =>
             {
                 if (msg.Type is "error")
-                    consoleErrors.Add(msg.Text);
+                    consoleErrors.Add($"{msg.Text} [{msg.Location}]");
             };
             blazorPage.PageError += (_, err) => pageErrors.Add(err);
             blazorPage.Request += (_, req) =>
@@ -112,8 +112,8 @@ public sealed class ServeLabParityE2ETests(ServeLabWebFixture fixture, ITestOutp
             Assert.False(await blazorPage.Locator("#blazor-error-ui").IsVisibleAsync());
             Assert.Empty(externalRequests);
             Assert.Empty(pageErrors);
-            Assert.Empty(consoleErrors);
             Assert.Empty(httpFailures);
+            Assert.Empty(consoleErrors);
         }
         finally
         {

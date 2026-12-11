@@ -18,7 +18,7 @@ public sealed class WebAppSmokeTests(ServeLabWebFixture fixture)
             page.Console += (_, msg) =>
             {
                 if (msg.Type is "error")
-                    consoleErrors.Add(msg.Text);
+                    consoleErrors.Add($"{msg.Text} [{msg.Location}]");
             };
             page.PageError += (_, err) => pageErrors.Add(err);
             page.Response += (_, res) =>
@@ -44,8 +44,8 @@ public sealed class WebAppSmokeTests(ServeLabWebFixture fixture)
             Assert.False(await page.Locator("#blazor-error-ui").IsVisibleAsync());
 
             Assert.Empty(pageErrors);
-            Assert.Empty(consoleErrors);
             Assert.Empty(httpFailures);
+            Assert.Empty(consoleErrors);
         }
         finally
         {
