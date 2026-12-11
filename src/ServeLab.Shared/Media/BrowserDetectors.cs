@@ -1,3 +1,4 @@
+using ServeLab.Core.Calibration;
 using ServeLab.Core.Detection;
 using ServeLab.Pipeline;
 
@@ -134,4 +135,39 @@ internal sealed class BrowserPoseDetector(
 
         return results;
     }
+}
+
+/// <summary>
+/// CourtDetector on full-size pixels: frames that arrive as handles (empty or downscaled pixels) are decoded again
+/// at full size by time, so calibration runs on the same pixels as the native runner.
+/// </summary>
+internal sealed class BrowserCourtDetector(BrowserMediaFileSession session, CourtDetector inner) : ICourtDetector, ICourtSequenceDetector
+{
+    public async Task<CourtCalibration> CalibrateAsync(VideoFrame frame, CancellationToken cancellationToken = default) =>
+        await inner.CalibrateAsync((await WithFullPixelsAsync([frame], cancellationToken))[0], cancellationToken);
+
+    public async Task<CourtSequenceCalibration> CalibrateSequenceAsync(IReadOnlyList<VideoFrame> frames, CancellationToken cancellationToken = default) =>
+        await inner.CalibrateSequenceAsync(await WithFullPixelsAsync(frames, cancellationToken), cancellationToken);
+
+    private async Task<IReadOnlyList<VideoFrame>> WithFullPixelsAsync(IReadOnlyList<VideoFrame> frames, CancellationToken ct)
+    {
+        var missing = frames.Where(f => !f.HasFullSizePixels).Select(f => f.TimestampSeconds).Distinct().ToList();
+        if (missing.Count == 0)
+            return frames;
+
+        var full = new Dictionary<long, VideoFrame>();
+        await foreach (var f in session.ReadFramesAtAsync(missing, ct))
+            full[Key(f.TimestampSeconds)] = f;
+
+        return frames.Select(f =>
+        {
+            if (f.HasFullSizePixels)
+                return f;
+            if (!full.TryGetValue(Key(f.TimestampSeconds), out var px))
+                throw new InvalidOperationException($"No decoded frame at {f.TimestampSeconds:F6} s for court detection.");
+            return f with { RgbaPixels = px.RgbaPixels, PixelWidth = px.PixelWidth, PixelHeight = px.PixelHeight };
+        }).ToList();
+    }
+
+    private static long Key(double seconds) => (long)Math.Round(seconds * 1e6);
 }

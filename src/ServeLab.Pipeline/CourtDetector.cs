@@ -26,6 +26,8 @@ public sealed class CourtDetector(
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (!frame.HasFullSizePixels)
+            throw new ArgumentException($"Court detection needs full-size pixels (frame {frame.Index} at {frame.TimestampSeconds:F3} s has {frame.BufferWidth}x{frame.BufferHeight} of {frame.Width}x{frame.Height}).", nameof(frame));
 
         var usePrior = _lastCamera is not null && _framesSinceFullDetect < fullRedetectIntervalFrames;
         var result = CourtLineDetector.DetectCourt(

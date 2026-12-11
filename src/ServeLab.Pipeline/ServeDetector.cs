@@ -27,10 +27,15 @@ public sealed record ServeDetectionRunResult(
 public sealed class ServeDetector(
     IPoseDetector poseDetector,
     IBallDetector ballDetector,
-    IReadOnlyList<NormalizedRect>? overlayMasks = null) : IServeDetector
+    IReadOnlyList<NormalizedRect>? overlayMasks = null,
+    IProgress<AnalysisProgress>? progress = null) : IServeDetector
 {
     private const int Pass1Fps = 5;
     private const int Pass1BatchSize = 8;
+
+    // Share of a full-video analysis spent in pass 1 and pass 2 (ServeAnalysisPipeline reports the rest).
+    internal const double Pass1Share = 0.45;
+    internal const double Pass2Share = 0.15;
     private readonly IReadOnlyList<NormalizedRect> _overlayMasks = overlayMasks ?? WasbBallCodec.DefaultOverlayMasks;
 
     public async Task<IReadOnlyList<DetectedServe>> DetectServesAsync(
@@ -70,13 +75,15 @@ public sealed class ServeDetector(
             lastTimestamp = Math.Max(lastTimestamp, frame.TimestampSeconds);
 
             signatures.Add(EditCutDetector.ExtractSignature(
-                frame.RgbaPixels.Span, frame.Width, frame.Height, frame.Index, frame.TimestampSeconds, _overlayMasks));
+                frame.RgbaPixels.Span, frame.BufferWidth, frame.BufferHeight, frame.Index, frame.TimestampSeconds, _overlayMasks));
 
             batch.Add(frame);
             if (batch.Count >= Pass1BatchSize)
             {
                 await FlushPoseBatchAsync(batch, framePoses, cancellationToken);
                 batch.Clear();
+                if (meta.DurationSeconds > 0)
+                    progress?.Report(new AnalysisProgress("Finding serves", Pass1Share * Math.Clamp(frame.TimestampSeconds / meta.DurationSeconds, 0, 1)));
             }
         }
 
@@ -119,9 +126,11 @@ public sealed class ServeDetector(
         var traces = new List<string>(candidates.Count);
         var totalPass2Frames = 0;
 
-        foreach (var (spanStart, spanEnd, members) in spans)
+        for (var spanIndex = 0; spanIndex < spans.Count; spanIndex++)
         {
+            var (spanStart, spanEnd, members) = spans[spanIndex];
             cancellationToken.ThrowIfCancellationRequested();
+            progress?.Report(new AnalysisProgress("Checking serve candidates", Pass1Share + Pass2Share * spanIndex / spans.Count));
 
             // Stream each span in small chunks of 30 frames to keep memory bounded on long spans.
             var spanBallPoints = new List<BallPoint>();

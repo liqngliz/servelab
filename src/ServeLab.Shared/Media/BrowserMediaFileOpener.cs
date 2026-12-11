@@ -48,8 +48,14 @@ public sealed class BrowserMediaFileOpener(IJSRuntime js) : IMediaFileOpener
         int AudioChannels, string? AudioCodec, string? FileName, long FileSizeBytes);
 }
 
+/// <summary>Model run time spent in the worker for a browser media session.</summary>
+public interface IInferenceTiming
+{
+    double InferenceMs { get; }
+}
+
 internal sealed class BrowserMediaFileSession(
-    IJSObjectReference module, int sessionId, MediaFileInfo info, MediaReadOptions options) : IMediaFileSession
+    IJSObjectReference module, int sessionId, MediaFileInfo info, MediaReadOptions options) : IMediaFileSession, IInferenceTiming
 {
     public MediaFileInfo Info { get; } = info;
 
@@ -60,6 +66,9 @@ internal sealed class BrowserMediaFileSession(
 
     public IPoseDetector CreatePoseDetector(IReadOnlyList<NormalizedRect>? overlayMasks = null) =>
         new BrowserPoseDetector(this, overlayMasks ?? WasbBallCodec.DefaultOverlayMasks);
+
+    public ICourtSequenceDetector CreateCourtDetector(IReadOnlyList<NormalizedRect>? overlayMasks = null) =>
+        new BrowserCourtDetector(this, new CourtDetector(overlayMasks));
 
     internal sealed record WasbTriple(double[] Timestamps, int EmitFrom, int EmitTo);
 
@@ -134,8 +143,29 @@ internal sealed class BrowserMediaFileSession(
         if (!Info.Supported)
             throw new NotSupportedException(Info.Error ?? $"Video codec {Info.Codec} cannot be decoded by this browser.");
 
+        var pixels = options.FullRatePixels || targetFps is > 0;
         var read = await module.InvokeAsync<BeginReadResult>(
-            "beginRead", cancellationToken, sessionId, startSeconds, endSeconds, targetFps, options.MaxPixelWidth);
+            "beginRead", cancellationToken, sessionId, startSeconds, endSeconds, targetFps, options.MaxPixelWidth, pixels);
+        await foreach (var f in ReadBatchesAsync(read, cancellationToken))
+            yield return f;
+    }
+
+    public async IAsyncEnumerable<VideoFrame> ReadFramesAtAsync(
+        IReadOnlyList<double> timestampsSeconds,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        if (!Info.Supported)
+            throw new NotSupportedException(Info.Error ?? $"Video codec {Info.Codec} cannot be decoded by this browser.");
+
+        var read = await module.InvokeAsync<BeginReadResult>("beginReadAt", cancellationToken, sessionId, timestampsSeconds, 0);
+        await foreach (var f in ReadBatchesAsync(read, cancellationToken))
+            yield return f;
+    }
+
+    private async IAsyncEnumerable<VideoFrame> ReadBatchesAsync(
+        BeginReadResult read,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
         var done = read.FrameCount == 0;
         try
         {
@@ -147,8 +177,9 @@ internal sealed class BrowserMediaFileSession(
                 var offset = 0;
                 foreach (var f in batch.Frames)
                 {
-                    var size = f.Width * f.Height * 4;
-                    yield return new VideoFrame(f.Index, f.TimestampSeconds, f.Width, f.Height, pixels.AsMemory(offset, size));
+                    var size = f.PixelWidth * f.PixelHeight * 4;
+                    yield return new VideoFrame(
+                        f.Index, f.TimestampSeconds, f.Width, f.Height, pixels.AsMemory(offset, size), f.PixelWidth, f.PixelHeight);
                     offset += size;
                 }
 
@@ -196,7 +227,7 @@ internal sealed class BrowserMediaFileSession(
 
     private sealed record BeginReadResult(int ReadId, int FrameCount);
 
-    private sealed record BatchFrame(int Index, double TimestampSeconds, int Width, int Height);
+    private sealed record BatchFrame(int Index, double TimestampSeconds, int Width, int Height, int PixelWidth, int PixelHeight);
 
     private sealed record BatchResult(BatchFrame[] Frames, bool Done);
 }

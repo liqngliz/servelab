@@ -37,8 +37,12 @@ export async function openFile(inputId) {
     return { sessionId, info };
 }
 
-export function beginRead(sessionId, start, end, targetFps, maxWidth) {
-    return call(sessions.get(sessionId), 'beginRead', { start, end, targetFps, maxWidth });
+export function beginRead(sessionId, start, end, targetFps, maxWidth, pixels) {
+    return call(sessions.get(sessionId), 'beginRead', { start, end, targetFps, maxWidth, pixels });
+}
+
+export function beginReadAt(sessionId, timestamps, maxWidth) {
+    return call(sessions.get(sessionId), 'beginReadAt', { timestamps, maxWidth });
 }
 
 // Returns frame metadata; the pixels of the batch are kept for takePixels (top-level byte[] interop).

@@ -39,12 +39,27 @@ public sealed record VideoMetadata(
     bool IsCodecSupported,
     string? UnsupportedReason = null);
 
+/// <param name="Width">Display width: the pixel space of every coordinate derived from this frame.</param>
+/// <param name="Height">Display height.</param>
+/// <param name="RgbaPixels">RGBA pixels of size PixelWidth x PixelHeight; empty when the source holds the pixels (browser frame handle).</param>
+/// <param name="PixelWidth">Width of RgbaPixels when downscaled; 0 = Width.</param>
+/// <param name="PixelHeight">Height of RgbaPixels when downscaled; 0 = Height.</param>
 public sealed record VideoFrame(
     int Index,
     double TimestampSeconds,
     int Width,
     int Height,
-    ReadOnlyMemory<byte> RgbaPixels);
+    ReadOnlyMemory<byte> RgbaPixels,
+    int PixelWidth = 0,
+    int PixelHeight = 0)
+{
+    public int BufferWidth => PixelWidth > 0 ? PixelWidth : Width;
+    public int BufferHeight => PixelHeight > 0 ? PixelHeight : Height;
+    public bool HasFullSizePixels => !RgbaPixels.IsEmpty && BufferWidth == Width && BufferHeight == Height;
+}
+
+/// <summary>Progress of a running analysis. Fraction covers the whole run, 0 to 1.</summary>
+public sealed record AnalysisProgress(string Stage, double Fraction);
 
 public sealed record AudioTrack(
     int SampleRateHz,

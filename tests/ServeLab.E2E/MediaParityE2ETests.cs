@@ -86,10 +86,12 @@ public sealed class MediaParityE2ETests(ServeLabWebFixture fixture, ITestOutputH
             ? native.Zip(reference.Timestamps, (a, b) => Math.Abs(a - b)).DefaultIfEmpty(0).Max()
             : double.NaN;
         var refRange = reference.Timestamps.Where(t => t >= 1.0 && t < 2.0).ToList();
-        // Half the largest frame gap: on VFR video the nearest frame to a grid time can be that far away.
-        var maxGap = reference.Timestamps.Zip(reference.Timestamps.Skip(1), (a, b) => b - a).DefaultIfEmpty(1.0 / 30).Max();
-        var fpsStart = reference.Timestamps.FirstOrDefault();
-        var fps5MaxGridErr = fps5.Select((t, k) => Math.Abs(t - (fpsStart + k * 0.2))).DefaultIfEmpty(0).Max();
+        // FFmpeg fps filter selection (pixel-matched against 'ffmpeg -vf fps=5' on all presets): slot k = frames with
+        // round(t * 5) == k, half away from zero, last one kept; slots below round((last t + last duration) * 5).
+        var expected5 = Fps5Selection(reference.Timestamps, reference.LastDuration);
+        var fps5MaxGridErr = fps5.Count == expected5.Count
+            ? fps5.Zip(expected5, (a, b) => Math.Abs(a - b)).DefaultIfEmpty(0).Max()
+            : double.PositiveInfinity;
         var onsetPairs = reference.Onsets.Select(o => onsets.Count == 0 ? double.PositiveInfinity : onsets.Min(b => Math.Abs(b - o))).ToList();
         var onsetsMatched = onsetPairs.Count(d => d <= MaxOnsetErrorSeconds);
 
@@ -108,8 +110,8 @@ public sealed class MediaParityE2ETests(ServeLabWebFixture fixture, ITestOutputH
             yield return $"{label}: native timestamp error {maxTsErr * 1000:F2} ms > {MaxTimestampErrorSeconds * 1000:F0} ms";
         if (range.Count != refRange.Count || range.Zip(refRange, (a, b) => Math.Abs(a - b)).Any(d => d > MaxTimestampErrorSeconds))
             yield return $"{label}: range [1,2) frames {range.Count} vs {refRange.Count} or timestamps differ";
-        if (fps5MaxGridErr > maxGap / 2 + MaxTimestampErrorSeconds)
-            yield return $"{label}: 5 fps frame {fps5MaxGridErr * 1000:F1} ms from grid (> half the largest gap {maxGap * 500:F1} ms)";
+        if (fps5MaxGridErr > MaxTimestampErrorSeconds)
+            yield return $"{label}: 5 fps frames differ from FFmpeg's fps filter selection ({fps5.Count} vs {expected5.Count} frames, max {fps5MaxGridErr * 1000:F1} ms)";
         var thumb = r.GetProperty("downscaledFrame");
         var tw = thumb.GetProperty("width").GetInt32();
         var th = thumb.GetProperty("height").GetInt32();
@@ -135,17 +137,35 @@ public sealed class MediaParityE2ETests(ServeLabWebFixture fixture, ITestOutputH
 
     private static List<double> Doubles(JsonElement array) => array.EnumerateArray().Select(e => e.GetDouble()).ToList();
 
-    private sealed record Reference(string Path, List<double> Timestamps, int DisplayWidth, int DisplayHeight, List<double> Onsets, int AudioSamples);
+    private sealed record Reference(string Path, List<double> Timestamps, double LastDuration, int DisplayWidth, int DisplayHeight, List<double> Onsets, int AudioSamples);
+
+    private static List<double> Fps5Selection(List<double> ts, double lastDuration)
+    {
+        // Integer microseconds, as the worker computes (2.066667 + 0.033333 must give slot 10.5 exactly).
+        static long Us(double t) => (long)Math.Round(t * 1e6);
+        static long RoundAway(long us) => (long)Math.Round(us * 5 / 1e6, MidpointRounding.AwayFromZero);
+        if (ts.Count == 0) return [];
+        var slotEnd = RoundAway(Us(ts[^1]) + Us(lastDuration));
+        var last = new SortedDictionary<long, double>();
+        foreach (var t in ts.Order())
+        {
+            var k = RoundAway(Us(t));
+            if (k >= 0 && k < slotEnd) last[k] = t;
+        }
+        return last.Values.ToList();
+    }
 
     private static byte[] FirstFrameRgba(string path, int w, int h, string preFilter = "") =>
         RunBytesAsync("ffmpeg", ["-v", "error", "-i", path, "-frames:v", "1", "-vf", $"{preFilter}scale={w}:{h}:flags=area", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]).GetAwaiter().GetResult();
 
     private static async Task<Reference> ReadReferenceAsync(string path)
     {
-        var ts = (await RunAsync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "frame=best_effort_timestamp_time", "-of", "csv=p=0", path]))
+        var rows = (await RunAsync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "frame=best_effort_timestamp_time,duration_time", "-of", "csv=p=0", path]))
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(l => double.Parse(l.TrimEnd(','), CultureInfo.InvariantCulture))
+            .Select(l => l.Split(',', StringSplitOptions.TrimEntries))
             .ToList();
+        var ts = rows.Select(r => double.Parse(r[0], CultureInfo.InvariantCulture)).ToList();
+        var lastDuration = rows.Count > 0 && rows[^1].Length > 1 && double.TryParse(rows[^1][1], CultureInfo.InvariantCulture, out var ld) ? ld : 0.0;
 
         using var probe = JsonDocument.Parse(await RunAsync("ffprobe", ["-v", "quiet", "-print_format", "json", "-show_streams", "-select_streams", "v:0", path]));
         var vs = probe.RootElement.GetProperty("streams")[0];
@@ -161,7 +181,7 @@ public sealed class MediaParityE2ETests(ServeLabWebFixture fixture, ITestOutputH
         var samples = MemoryMarshal.Cast<byte, float>(pcm.AsSpan(0, pcm.Length / 4 * 4)).ToArray();
         var onsets = AudioOnsetDetector.DetectOnsets(samples, 48000, 1).Select(o => o.TimestampSeconds).ToList();
 
-        return new Reference(path, ts, rot90 ? h : w, rot90 ? w : h, onsets, samples.Length);
+        return new Reference(path, ts, lastDuration, rot90 ? h : w, rot90 ? w : h, onsets, samples.Length);
     }
 
     private static async Task<string> RunAsync(string exe, string[] args) =>

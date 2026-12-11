@@ -52,7 +52,7 @@
             await foreach (var f in session.ReadFramesAsync())
             {
                 native.Add(f.TimestampSeconds);
-                displaySize = (f.Width, f.Height);
+                displaySize = (f.BufferWidth, f.BufferHeight);
                 firstFrame ??= Convert.ToBase64String(f.RgbaPixels.Span);
             }
             var nativeMs = sw.ElapsedMilliseconds;

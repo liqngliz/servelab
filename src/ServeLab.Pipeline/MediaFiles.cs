@@ -22,7 +22,14 @@ public sealed record MediaFileInfo(
 /// <param name="MaxPixelWidth">Frames are downscaled to at most this display width; 0 keeps full size.</param>
 /// <param name="FramesPerBatch">Frames per interop call.</param>
 /// <param name="InferenceBackend">onnxruntime-web execution provider: "webgpu" or "wasm".</param>
-public sealed record MediaReadOptions(int MaxPixelWidth = 0, int FramesPerBatch = 16, int AudioSampleRateHz = 48000, string InferenceBackend = "webgpu");
+/// <param name="FullRatePixels">false: reads at the native frame rate (no target fps) return frame handles with empty
+/// pixels and decode nothing; the session's detectors decode the frames they need. Reads with a target fps keep pixels.</param>
+public sealed record MediaReadOptions(
+    int MaxPixelWidth = 0,
+    int FramesPerBatch = 16,
+    int AudioSampleRateHz = 48000,
+    string InferenceBackend = "webgpu",
+    bool FullRatePixels = true);
 
 /// <summary>An opened video file: frames (IVideoSource) and its audio track (IAudioSource), mono float PCM.</summary>
 public interface IMediaFileSession : IVideoSource, IAudioSource
@@ -34,6 +41,12 @@ public interface IMediaFileSession : IVideoSource, IAudioSource
 
     /// <summary>Pose detector that runs on this file's frames at full resolution.</summary>
     IPoseDetector CreatePoseDetector(IReadOnlyList<ServeLab.Core.Detection.NormalizedRect>? overlayMasks = null);
+
+    /// <summary>Court detector that decodes full-size pixels for frames that carry none or downscaled ones.</summary>
+    ICourtSequenceDetector CreateCourtDetector(IReadOnlyList<ServeLab.Core.Detection.NormalizedRect>? overlayMasks = null);
+
+    /// <summary>Frames at the given presentation times (as earlier reads returned them), full size, in time order.</summary>
+    IAsyncEnumerable<VideoFrame> ReadFramesAtAsync(IReadOnlyList<double> timestampsSeconds, CancellationToken cancellationToken = default);
 }
 
 public interface IMediaFileOpener

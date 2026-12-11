@@ -28,8 +28,13 @@ public sealed record TimestampCheckResult(
 /// <summary>
 /// Test-only FFmpeg/ffprobe IVideoSource for validation runs (never shipped in the web app).
 /// </summary>
-public sealed class FfprobeVideoSource(string mediaId, string filePath) : IVideoSource
+/// <param name="useRealTimestamps">false (validated default): range and target-fps reads label frames start + i/fps.
+/// true: every frame carries its presentation time, as the browser source does (fps reads: the frame FFmpeg's fps
+/// filter picks, the last one with round(t * fps) == k).</param>
+public sealed class FfprobeVideoSource(string mediaId, string filePath, bool useRealTimestamps = false) : IVideoSource
 {
+    private IReadOnlyList<double>? _allTimestamps;
+
     public async Task<VideoMetadata> ProbeAsync(CancellationToken cancellationToken = default)
     {
         var json = await ProcessRunner.RunStdoutAsync(
@@ -154,6 +159,8 @@ public sealed class FfprobeVideoSource(string mediaId, string filePath) : IVideo
         IReadOnlyList<double>? realTimestamps = null;
         if (!startSeconds.HasValue && !endSeconds.HasValue && targetFps is null)
             realTimestamps = await ReadFrameTimestampsAsync(cancellationToken);
+        else if (useRealTimestamps)
+            realTimestamps = SelectTimestamps(_allTimestamps ??= await ReadFrameTimestampsAsync(cancellationToken), startSeconds, endSeconds, targetFps);
 
         var args = new List<string> { "-v", "error" };
         if (startSeconds.HasValue)
@@ -219,6 +226,24 @@ public sealed class FfprobeVideoSource(string mediaId, string filePath) : IVideo
     }
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+    private static List<double> SelectTimestamps(IReadOnlyList<double> all, double? start, double? end, int? targetFps)
+    {
+        static long Us(double t) => (long)Math.Round(t * 1e6);
+        var lo = start.HasValue ? Us(start.Value) : long.MinValue;
+        var hi = end.HasValue ? Us(end.Value) : long.MaxValue;
+        var inRange = all.Where(t => Us(t) >= lo && Us(t) < hi).Order().ToList();
+        if (targetFps is not > 0)
+            return inRange;
+        var origin = start.HasValue ? Us(start.Value) : 0;
+        var last = new SortedDictionary<long, double>();
+        foreach (var t in inRange)
+        {
+            var k = (long)Math.Round((Us(t) - origin) * (double)targetFps.Value / 1e6, MidpointRounding.AwayFromZero);
+            if (k >= 0) last[k] = t;
+        }
+        return last.Values.ToList();
+    }
 
     private static int ParseRotationDegrees(JsonElement videoStream)
     {

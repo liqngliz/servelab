@@ -138,6 +138,8 @@ async function openFile(f) {
         ? vt.duration / vt.timescale
         : (info.duration && info.timescale ? info.duration / info.timescale : 0);
     const rot90 = Math.abs(video.rotation) % 180 === 90;
+    video.displayWidth = rot90 ? config.codedHeight : config.codedWidth;
+    video.displayHeight = rot90 ? config.codedWidth : config.codedHeight;
     return {
         supported,
         error: supported ? null : `Video codec ${vt.codec} cannot be decoded by this browser.`,
@@ -173,33 +175,68 @@ async function readSampleData(samples, from, to) {
     return out;
 }
 
-// Chooses the frames a read returns, by presentation time.
-// Native rate: every frame with start <= t < end. Target fps: for each grid time start + k/fps,
-// the frame nearest to it (the same choice as FFmpeg's fps filter, round to nearest).
-function selectFrames(startUs, endUs, targetFps) {
+// Chooses the frames a read returns, by presentation time, in presentation order.
+// Native rate: every frame with start <= t < end.
+// Target fps: FFmpeg's fps filter (verified frame for frame against FFmpeg 9 on all presets, VFR included):
+// slot k covers the frames with round((t - origin) * fps) == k (half away from zero) and takes the last of them;
+// origin is the read start, or time zero for a whole-file read; slots run while k < round((end - origin) * fps),
+// end being the last frame's end time for a whole-file read. Empty slots (VFR gaps) are skipped, where FFmpeg
+// repeats the previous frame. Frames keep their own presentation time.
+function selectFrames(startUs, endUs, targetFps, originUs) {
     const { byPts, ptsUs } = video;
-    const inRange = byPts.filter((i) => ptsUs[i] >= startUs && ptsUs[i] < endUs);
-    if (!targetFps || targetFps <= 0) return inRange;
-    if (inRange.length === 0) return [];
-    const picked = [];
-    const stepUs = 1e6 / targetFps;
-    let j = 0;
-    for (let k = 0; ; k++) {
-        const g = startUs + k * stepUs;
-        if (g >= endUs) break;
-        while (j + 1 < inRange.length && Math.abs(ptsUs[inRange[j + 1]] - g) < Math.abs(ptsUs[inRange[j]] - g)) j++;
-        if (picked.length === 0 || picked[picked.length - 1] !== inRange[j]) picked.push(inRange[j]);
+    if (!targetFps || targetFps <= 0) return byPts.filter((i) => ptsUs[i] >= startUs && ptsUs[i] < endUs);
+    const roundAway = (x) => Math.sign(x) * Math.floor(Math.abs(x) + 0.5);
+    const slotEnd = roundAway(((endUs - originUs) * targetFps) / 1e6);
+    const lastOfSlot = new Map();
+    for (const i of byPts) {
+        if (ptsUs[i] < startUs) continue;
+        const k = roundAway(((ptsUs[i] - originUs) * targetFps) / 1e6);
+        if (k >= 0 && k < slotEnd) lastOfSlot.set(k, i);
     }
-    return picked;
+    return [...lastOfSlot.keys()].sort((a, b) => a - b).map((k) => lastOfSlot.get(k));
 }
 
-function beginRead(startSeconds, endSeconds, targetFps, maxWidth) {
+// pixels false: frame handles only (index, time, display size), nothing is decoded; the detectors and
+// readAt decode the frames they need by time.
+function beginRead(startSeconds, endSeconds, targetFps, maxWidth, pixels) {
     const n = video.byPts.length;
     const firstUs = n > 0 ? video.ptsUs[video.byPts[0]] : 0;
     const lastUs = n > 0 ? video.ptsUs[video.byPts[n - 1]] : 0;
     const startUs = startSeconds == null ? firstUs : Math.round(startSeconds * 1e6);
-    const endUs = endSeconds == null ? lastUs + 1 : Math.round(endSeconds * 1e6);
-    return createRead(selectFrames(startUs, endUs, targetFps), maxWidth);
+    let endUs = endSeconds == null ? lastUs + 1 : Math.round(endSeconds * 1e6);
+    if (endSeconds == null && targetFps > 0 && n > 0) {
+        const last = video.samples[video.byPts[n - 1]];
+        endUs = lastUs + Math.round((last.duration / last.timescale) * 1e6);
+    }
+    const originUs = startSeconds == null ? 0 : startUs;
+    const wanted = selectFrames(startUs, endUs, targetFps, originUs);
+    return pixels === false ? createHandleRead(wanted) : createRead(wanted, maxWidth);
+}
+
+function createHandleRead(wanted) {
+    const id = nextReadId++;
+    const queue = wanted.map((i) => ({ t: video.ptsUs[i] / 1e6, w: 0, h: 0, pixels: null }));
+    reads.set(id, { id, queue, finished: true, error: null, index: 0, decoder: null });
+    return { readId: id, frameCount: wanted.length };
+}
+
+// Frames at the given presentation times (seconds, as earlier reads returned them), in presentation order.
+function beginReadAt(timestamps, maxWidth) {
+    return createRead(indicesAt(timestamps.map((t) => Math.round(t * 1e6))), maxWidth);
+}
+
+function indicesAt(ptsList) {
+    if (!video.indexByPts) {
+        video.indexByPts = new Map();
+        video.ptsUs.forEach((t, i) => video.indexByPts.set(t, i));
+    }
+    const wanted = [];
+    for (const t of ptsList) {
+        const i = video.indexByPts.get(t);
+        if (i === undefined) throw new Error(`No frame at ${t / 1e6} s.`);
+        wanted.push(i);
+    }
+    return [...new Set(wanted)].sort((a, b) => video.ptsUs[a] - video.ptsUs[b]);
 }
 
 function createRead(wanted, maxWidth) {
@@ -242,6 +279,9 @@ function wake(rs) {
     for (const r of w) r();
 }
 
+// Full-size frames: YUV to RGBA the way FFmpeg's '-pix_fmt rgba' does it (nearest chroma, matrix from the
+// stream's colour tags, 11-bit fixed point; within 1 level of FFmpeg 9 per channel), so the detectors see the
+// pixels the native runner sees. Downscaled frames go through the canvas.
 function onFrame(rs, frame) {
     const t = frame.timestamp;
     if (!rs.wanted.has(t)) {
@@ -249,8 +289,92 @@ function onFrame(rs, frame) {
         return;
     }
     rs.wanted.delete(t);
-    rs.remaining--;
     const rot = video.rotation;
+    const rot90 = Math.abs(rot) % 180 === 90;
+    const fullSize = rs.maxWidth === 0 || (rot90 ? frame.displayHeight : frame.displayWidth) <= rs.maxWidth;
+    if (fullSize && (frame.format === 'I420' || frame.format === 'NV12')
+        && frame.visibleRect.width === frame.displayWidth && frame.visibleRect.height === frame.displayHeight) {
+        rs.convert = (rs.convert ?? Promise.resolve())
+            .then(() => yuvFrameToRgba(frame, rot))
+            .then((out) => { rs.queue.push({ t: t / 1e6, ...out }); rs.remaining--; wake(rs); })
+            .catch((e) => { rs.error = e instanceof Error ? e.message : String(e); wake(rs); })
+            .finally(() => frame.close());
+        return;
+    }
+    rs.remaining--;
+    canvasFrame(rs, frame, t, rot);
+}
+
+const YUV_SHIFT = 11;
+
+function yuvCoefficients(colorSpace) {
+    const m = colorSpace?.matrix;
+    const [kr, kb] = m === 'bt709' ? [0.2126, 0.0722] : m === 'bt2020-ncl' ? [0.2627, 0.0593] : [0.299, 0.114];
+    const kg = 1 - kr - kb;
+    const full = colorSpace?.fullRange === true;
+    const ky = full ? 1 : 255 / 219;
+    const kc = full ? 1 : 255 / 224;
+    const S = 1 << YUV_SHIFT;
+    return {
+        yOff: full ? 0 : 16,
+        cy: Math.round(ky * S),
+        crv: Math.round(2 * (1 - kr) * kc * S),
+        cbu: Math.round(2 * (1 - kb) * kc * S),
+        cgu: Math.round((-2 * (1 - kb) * kb / kg) * kc * S),
+        cgv: Math.round((-2 * (1 - kr) * kr / kg) * kc * S)
+    };
+}
+
+async function yuvFrameToRgba(frame, rot) {
+    const rect = frame.visibleRect;
+    const W = rect.width;
+    const H = rect.height;
+    const buf = new Uint8Array(frame.allocationSize({ rect }));
+    const layout = await frame.copyTo(buf, { rect });
+    const nv12 = frame.format === 'NV12';
+    const c = yuvCoefficients(frame.colorSpace);
+    const r90 = Math.abs(rot) % 180 === 90;
+    const outW = r90 ? H : W;
+    const outH = r90 ? W : H;
+    const out = new Uint8ClampedArray(outW * outH * 4);
+    // Destination of source pixel (x, y): FFmpeg rotation is counter-clockwise positive.
+    const q = ((Math.round(-rot / 90) % 4) + 4) % 4; // clockwise quarter turns
+    const yP = layout[0];
+    const uP = layout[1];
+    const vP = nv12 ? null : layout[2];
+    for (let y = 0; y < H; y++) {
+        const yRow = yP.offset + y * yP.stride;
+        const cRow = (y >> 1);
+        for (let x = 0; x < W; x++) {
+            const cx = x >> 1;
+            let u, v;
+            if (nv12) {
+                const o = uP.offset + cRow * uP.stride + cx * 2;
+                u = buf[o];
+                v = buf[o + 1];
+            } else {
+                u = buf[uP.offset + cRow * uP.stride + cx];
+                v = buf[vP.offset + cRow * vP.stride + cx];
+            }
+            const yy = c.cy * (buf[yRow + x] - c.yOff);
+            const du = u - 128;
+            const dv = v - 128;
+            let dx, dy;
+            if (q === 0) { dx = x; dy = y; }
+            else if (q === 1) { dx = H - 1 - y; dy = x; }
+            else if (q === 2) { dx = W - 1 - x; dy = H - 1 - y; }
+            else { dx = y; dy = W - 1 - x; }
+            const o = (dy * outW + dx) * 4;
+            out[o] = (yy + c.crv * dv) >> YUV_SHIFT;
+            out[o + 1] = (yy + c.cgu * du + c.cgv * dv) >> YUV_SHIFT;
+            out[o + 2] = (yy + c.cbu * du) >> YUV_SHIFT;
+            out[o + 3] = 255;
+        }
+    }
+    return { w: outW, h: outH, pixels: out };
+}
+
+function canvasFrame(rs, frame, t, rot) {
     const rot90 = Math.abs(rot) % 180 === 90;
     const srcW = frame.displayWidth;
     const srcH = frame.displayHeight;
@@ -298,6 +422,7 @@ async function pump(rs, want) {
             }
         } else if (rs.remaining > 0) {
             await rs.decoder.flush();
+            await rs.convert;
             rs.finished = true;
         } else {
             rs.finished = true;
@@ -311,18 +436,27 @@ async function pump(rs, want) {
 async function nextBatch(readId, maxFrames) {
     const rs = reads.get(readId);
     if (!rs) throw new Error(`Unknown read ${readId}`);
-    await pump(rs, maxFrames);
+    if (rs.decoder) await pump(rs, maxFrames);
     if (rs.error) throw new Error(rs.error);
     const batch = rs.queue.splice(0, maxFrames);
     let total = 0;
-    for (const f of batch) total += f.pixels.length;
+    for (const f of batch) total += f.pixels?.length ?? 0;
     const pixels = new Uint8Array(total);
     const frames = [];
     let off = 0;
     for (const f of batch) {
-        pixels.set(f.pixels, off);
-        off += f.pixels.length;
-        frames.push({ index: rs.index++, timestampSeconds: f.t, width: f.w, height: f.h });
+        if (f.pixels) {
+            pixels.set(f.pixels, off);
+            off += f.pixels.length;
+        }
+        frames.push({
+            index: rs.index++,
+            timestampSeconds: f.t,
+            width: video.displayWidth,
+            height: video.displayHeight,
+            pixelWidth: f.w,
+            pixelHeight: f.h
+        });
     }
     const done = rs.finished && rs.queue.length === 0;
     if (done) reads.delete(readId);
@@ -557,15 +691,7 @@ function fillMoveNet(rgba, w, h, g, dst, masks) {
 // Decodes the frames with the given presentation times (microseconds) at full display size and calls
 // consume(ptsUs, rgba, w, h) in presentation order.
 async function forEachFullFrame(ptsList, consume) {
-    const index = new Map();
-    video.ptsUs.forEach((t, i) => index.set(t, i));
-    const wanted = [];
-    for (const t of ptsList) {
-        const i = index.get(t);
-        if (i === undefined) throw new Error(`No frame at ${t / 1e6} s.`);
-        wanted.push(i);
-    }
-    const { readId } = createRead([...new Set(wanted)], 0);
+    const { readId } = createRead(indicesAt(ptsList), 0);
     const rs = reads.get(readId);
     try {
         while (true) {
@@ -663,7 +789,8 @@ async function runPose(m) {
 
 const handlers = {
     open: (m) => openFile(m.file),
-    beginRead: (m) => beginRead(m.start, m.end, m.targetFps, m.maxWidth),
+    beginRead: (m) => beginRead(m.start, m.end, m.targetFps, m.maxWidth, m.pixels),
+    beginReadAt: (m) => beginReadAt(m.timestamps, m.maxWidth),
     nextBatch: (m) => nextBatch(m.readId, m.maxFrames),
     endRead: (m) => endRead(m.readId),
     decodeAudio: () => decodeAudio(),

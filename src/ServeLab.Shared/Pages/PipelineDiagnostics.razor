@@ -1,0 +1,159 @@
+@page "/diagnostics/pipeline"
+@using System.Diagnostics
+@using System.Text.Json
+@using System.Text.Json.Serialization
+@using ServeLab.Core.Detection
+@implements IDisposable
+@inject IMediaFileOpener Opener
+@inject NavigationManager Nav
+
+<PageTitle>Pipeline check - @ServeLabInfo.ProductName</PageTitle>
+
+<section class="sl-speedtest">
+    <h1>Pipeline check</h1>
+    <p class="sl-mute">Runs the full serve analysis on the picked video on this device. Nothing is uploaded.</p>
+
+    <div class="sl-card sl-form">
+        <input id="pipeline-file" type="file" accept="video/mp4,video/quicktime,.mp4,.mov" />
+        <button class="sl-btn" disabled="@(_cts is not null)" @onclick="RunAsync" data-testid="btn-pipeline-run">Analyse</button>
+        <button class="sl-btn" disabled="@(_cts is null)" @onclick="Cancel" data-testid="btn-pipeline-cancel">Cancel</button>
+    </div>
+
+    <p data-testid="pipeline-status">@_status</p>
+    @if (_cts is not null)
+    {
+        <progress max="1" value="@_fraction" data-testid="pipeline-progress"></progress>
+    }
+
+    @if (_report is not null)
+    {
+        <pre class="sl-card" data-testid="pipeline-report">@_report</pre>
+    }
+</section>
+
+@code {
+    // Pass-1 frames (5 fps) reach .NET at this width for edit-cut signatures; nothing else reads their pixels.
+    private const int SignatureFrameWidth = 640;
+
+    private static readonly JsonSerializerOptions Json = new() { Converters = { new JsonStringEnumConverter() } };
+
+    private CancellationTokenSource? _cts;
+    private string _status = "Pick a video.";
+    private double _fraction;
+    private string? _report;
+
+    private async Task RunAsync()
+    {
+        _cts = new CancellationTokenSource();
+        var ct = _cts.Token;
+        _report = null;
+        _fraction = 0;
+        _status = "Opening...";
+        StateHasChanged();
+        try
+        {
+            var query = new Uri(Nav.Uri).Query;
+            var backend = System.Text.RegularExpressions.Regex.Match(query, "backend=([a-z-]+)") is { Success: true } b ? b.Groups[1].Value : "webgpu";
+            var mode = System.Text.RegularExpressions.Regex.Match(query, "mode=([a-z]+)") is { Success: true } m ? m.Groups[1].Value : "clip";
+            var sw = Stopwatch.StartNew();
+            await using var session = await Opener.OpenAsync("pipeline-file",
+                new MediaReadOptions(MaxPixelWidth: SignatureFrameWidth, FramesPerBatch: 16, InferenceBackend: backend, FullRatePixels: false), ct);
+            if (!session.Info.Supported)
+            {
+                _report = JsonSerializer.Serialize(new { error = session.Info.Error }, Json);
+                _status = "Done: unsupported.";
+                return;
+            }
+
+            // trace=1: record detector calls and the audio track so the native runner can replay them.
+            var recorder = query.Contains("trace=1") ? new ServeLab.Shared.Media.DetectorRecorder() : null;
+            var ball = session.CreateBallDetector(WasbBallCodec.DefaultScoreThreshold);
+            var pose = session.CreatePoseDetector();
+            if (recorder is not null)
+            {
+                ball = recorder.Wrap(ball);
+                pose = recorder.Wrap(pose);
+            }
+            var progress = new UiProgress(this);
+            // Same wiring as the validation runner: clip mode analyses both ends, video mode the near end only.
+            var pipeline = new ServeAnalysisPipeline(
+                new ServeDetector(pose, ball, progress: progress),
+                session.CreateCourtDetector(),
+                ball,
+                pose,
+                includeOtherServerEnds: mode == "clip",
+                progress: progress);
+
+            object result = mode switch
+            {
+                "video" => await pipeline.AnalyzeVideoAsync(session, session, ct),
+                "court" => await CourtOnlyAsync(session, ct),
+                "detect" => await new ServeDetector(pose, ball, progress: progress).DetectServesWithDiagnosticsAsync(session, session, ct),
+                _ => await pipeline.AnalyzeServeClipAsync(session, session, ct)
+            };
+
+            _report = JsonSerializer.Serialize(new
+            {
+                backend,
+                mode,
+                totalMs = sw.ElapsedMilliseconds,
+                inferenceMs = (session as ServeLab.Shared.Media.IInferenceTiming)?.InferenceMs,
+                result,
+                trace = recorder is null ? null : new
+                {
+                    calls = recorder.Calls,
+                    audio = await session.ReadAudioAsync(ct) is { } a
+                        ? Convert.ToBase64String(System.Runtime.InteropServices.MemoryMarshal.AsBytes(a.Samples.AsSpan()))
+                        : null
+                }
+            }, Json);
+            _status = "Done.";
+        }
+        catch (OperationCanceledException)
+        {
+            _status = "Cancelled.";
+        }
+        catch (Exception ex)
+        {
+            _report = JsonSerializer.Serialize(new { error = ex.ToString() }, Json);
+            _status = "Done: error.";
+        }
+        finally
+        {
+            _cts?.Dispose();
+            _cts = null;
+        }
+    }
+
+    // Court calibration alone on every 8th frame, for comparison with the native CourtDetector.
+    private static async Task<object> CourtOnlyAsync(IMediaFileSession session, CancellationToken ct)
+    {
+        var frames = new List<VideoFrame>();
+        await foreach (var f in session.ReadFramesAsync(cancellationToken: ct))
+            if (f.Index % 8 == 0)
+                frames.Add(f);
+        var cal = await session.CreateCourtDetector().CalibrateSequenceAsync(frames, ct);
+        return cal.FrameCalibrations.Select(c => new
+        {
+            c.IsValid,
+            c.GroundResidualPx,
+            Focal = c.Camera?.FocalLengthPx,
+            Position = c.Camera is { } cam ? new[] { cam.Position.X, cam.Position.Y, cam.Position.Z } : null,
+            Forward = c.Camera is { } cf ? new[] { cf.Forward.X, cf.Forward.Y, cf.Forward.Z } : null
+        });
+    }
+
+    private void Cancel() => _cts?.Cancel();
+
+    public void Dispose() => _cts?.Cancel();
+
+    private sealed class UiProgress(PipelineDiagnostics page) : IProgress<AnalysisProgress>
+    {
+        public void Report(AnalysisProgress value)
+        {
+            page._status = $"{value.Stage} ({value.Fraction:P0})";
+            page._fraction = value.Fraction;
+            _ = page.InvokeAsync(page.StateHasChanged);
+        }
+    }
+}

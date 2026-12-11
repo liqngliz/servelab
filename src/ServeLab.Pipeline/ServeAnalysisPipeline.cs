@@ -18,7 +18,8 @@ public sealed class ServeAnalysisPipeline(
     IBallDetector ballDetector,
     IPoseDetector poseDetector,
     CourtSurface? surface = null,
-    bool includeOtherServerEnds = false) : IServeAnalysisPipeline
+    bool includeOtherServerEnds = false,
+    IProgress<AnalysisProgress>? progress = null) : IServeAnalysisPipeline
 {
     // Effective rigid-sphere post-bounce surface for real outdoor acrylic hard courts (omits ball horizontal e_x).
     // ponytail: single default surface; expose court-surface selector in UI if clay/grass uploads are added.
@@ -38,7 +39,9 @@ public sealed class ServeAnalysisPipeline(
         IAudioSource? audio,
         CancellationToken cancellationToken = default)
     {
+        progress?.Report(new AnalysisProgress("Reading audio", 0.0));
         var track = audio is not null ? await audio.ReadAudioAsync(cancellationToken) : null;
+        progress?.Report(new AnalysisProgress("Tracking the ball", 0.05));
         var window = await _windowTracker.TrackServeWindowAsync(video, track, knownServe: null, cancellationToken: cancellationToken);
         if (!CanAnalyze(window.Serve))
         {
@@ -56,7 +59,10 @@ public sealed class ServeAnalysisPipeline(
                 CallDetail: "Serve from the baseline closest to the camera.");
         }
 
-        return FitTrackedWindow(window, sessionReadoutSeconds: null, _surface).Measurement;
+        progress?.Report(new AnalysisProgress("Fitting the serve", 0.95));
+        var measurement = FitTrackedWindow(window, sessionReadoutSeconds: null, _surface).Measurement;
+        progress?.Report(new AnalysisProgress("Done", 1.0));
+        return measurement;
     }
 
     public async Task<VideoAnalysisResult> AnalyzeVideoAsync(
@@ -83,9 +89,13 @@ public sealed class ServeAnalysisPipeline(
 
         // Track eligible serve windows only (steps 4-7).
         var rawWindows = new List<TrackedServeWindow>(eligibleServes.Length);
-        foreach (var serve in eligibleServes)
+        const double trackingStart = ServeDetector.Pass1Share + ServeDetector.Pass2Share;
+        const double trackingShare = 0.95 - trackingStart;
+        for (var i = 0; i < eligibleServes.Length; i++)
         {
+            var serve = eligibleServes[i];
             cancellationToken.ThrowIfCancellationRequested();
+            progress?.Report(new AnalysisProgress($"Measuring serve {i + 1} of {eligibleServes.Length}", trackingStart + trackingShare * i / eligibleServes.Length));
             var tw = await _windowTracker.TrackServeWindowAsync(
                 video,
                 audio: null,
@@ -97,10 +107,13 @@ public sealed class ServeAnalysisPipeline(
             rawWindows.Add(tw);
         }
 
-        return FinalizeSession(meta, eligibleServes, rawWindows, _surface) with
+        progress?.Report(new AnalysisProgress("Fitting serves", 0.95));
+        var result = FinalizeSession(meta, eligibleServes, rawWindows, _surface) with
         {
             SkippedNonNearServeCount = excludedCount
         };
+        progress?.Report(new AnalysisProgress("Done", 1.0));
+        return result;
     }
 
     private bool CanAnalyze(DetectedServe serve) => includeOtherServerEnds || serve.ServerEnd == CourtEnd.Near;
