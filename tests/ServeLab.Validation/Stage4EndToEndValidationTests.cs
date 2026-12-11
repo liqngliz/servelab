@@ -303,6 +303,32 @@ public sealed class Stage4EndToEndValidationTests(ITestOutputHelper output, Full
         Assert.True(measReport.MeetsReleaseTargets, "Full-video end-to-end release targets (10 Dec 2026) not met:\n" + string.Join("\n", measReport.ReleaseTargetFailures ?? []));
     }
 
+    // Close-call band (owner decision 12 Dec 2026), report only: the release in/fault metric scores the raw call.
+    private void PrintCloseCallReport(
+        IReadOnlyList<ServeIndexRow> index,
+        IReadOnlyDictionary<string, ServeMeasurement> map,
+        bool keyIsClipId)
+    {
+        var rows = index
+            .Where(row => row.Result != ServeResult.Unknown)
+            .Select(row => (Row: row, M: map.TryGetValue(keyIsClipId ? row.ClipId : row.NeutralId, out var m) ? m : null))
+            .Where(x => x.M is { Result: not ServeResult.Unknown })
+            .ToList();
+        foreach (var group in rows.GroupBy(x => x.Row.RecordingGroup).OrderBy(g => g.Key).Prepend(rows.GroupBy(_ => "all").Single()))
+        {
+            var close = group.Where(x => x.M!.IsCloseCall).ToList();
+            var open = group.Where(x => !x.M!.IsCloseCall).ToList();
+            var openOk = open.Count(x => x.M!.Result == x.Row.Result);
+            var caught = close.Where(x => x.M!.Result != x.Row.Result).Select(x => x.Row.NeutralId).ToList();
+            output.WriteLine(
+                $"   Close calls [{group.Key,-9}] close={close.Count}/{group.Count()} | in/fault on the rest={openOk}/{open.Count} " +
+                $"({(open.Count > 0 ? (double)openOk / open.Count : 0):P1}) | wrong calls marked close={caught.Count} [{string.Join(", ", caught)}]");
+        }
+        var sigmas = rows.Where(x => x.M!.BounceSigmaNetM.HasValue).Select(x => x.M!.BounceSigmaNetM!.Value).Order().ToArray();
+        if (sigmas.Length > 0)
+            output.WriteLine($"   Bounce sigma along the court: median={sigmas[sigmas.Length / 2]:F2} m, p90={sigmas[(int)(0.9 * (sigmas.Length - 1))]:F2} m, n={sigmas.Length}");
+    }
+
     private void PrintMeasurementReport(
         MeasurementScoreReport report,
         IReadOnlyList<ServeIndexRow> index,
@@ -320,6 +346,7 @@ public sealed class Stage4EndToEndValidationTests(ITestOutputHelper output, Full
             $"In/Fault={report.InFaultAgreementCount}/{report.ComparableInFaultCount} ({report.InFaultAgreementRate:P1}) | " +
             $"BounceMed adj={(report.AdjustedMedianBounceErrorMeters?.ToString("F2") ?? "N/A")}m (raw={(report.MedianBounceErrorMeters?.ToString("F2") ?? "N/A")}m, n={report.ComparableBounceCount})");
 
+        PrintCloseCallReport(index, map, keyIsClipId);
         PrintNetImpactSpeedComparison(report, index, map, keyIsClipId);
         PrintBounceDepthComparison(report, index, map, keyIsClipId);
 

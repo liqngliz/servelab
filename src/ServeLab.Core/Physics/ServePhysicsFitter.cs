@@ -53,7 +53,10 @@ public sealed record ServeFitResult(
     int Iterations,
     IReadOnlyList<Vec3> FittedPathWorld,
     double? FlightAverageSpeedKmh = null,
-    double? FlightEndSpeedKmh = null);
+    double? FlightEndSpeedKmh = null,
+    double? BounceSigmaNetM = null,
+    double? BounceSigmaCentreM = null,
+    bool IsCloseCall = false);
 
 /// <summary>
 /// Pure C# 3D physics-constrained Levenberg-Marquardt serve trajectory fitter with Huber robust loss,
@@ -71,6 +74,9 @@ public static class ServePhysicsFitter
     private const double NetContactToleranceM = PhysicsConstants.Radius * 0.4;
     private const double ServiceBoxLengthM = CourtGeometry.XFarServiceLine - CourtGeometry.XNet; // 6.40 m
     private const double LineToleranceM = 0.07; // 5 cm line width + ball contact patch
+
+    /// <summary>A landing whose call changes within this many bounce sigmas is reported as close (owner decision 12 Dec 2026).</summary>
+    public const double CloseCallSigmas = 1.5;
 
     // Parameter indices in canonical serve coordinates (+X down court from server baseline at X=0):
     // 0: vMs (m/s), 1: elevDeg, 2: azimDeg, 3: topspinRpm, 4: sidespinRpm,
@@ -317,7 +323,7 @@ public static class ServePhysicsFitter
         }
 
         // Compute Jacobian covariance at optimum using Huber weights from final residuals.
-        var (speedSigKmh, elevSigDeg, spinSigRpm, heightSigM, rmsPx, inliers) =
+        var (speedSigKmh, elevSigDeg, spinSigRpm, heightSigM, rmsPx, inliers, covariance) =
             EstimateUncertaintyAndRms(bestP, ctx, FinalDt, tMaxSim, finalBuf);
 
         // Extract physical quantities and transform canonical points back to world coordinates.
@@ -346,6 +352,9 @@ public static class ServePhysicsFitter
         double? bounceTime = null;
         bool isIn;
         string callDetail;
+        double? bounceSigmaNet = null;
+        double? bounceSigmaCentre = null;
+        var isCloseCall = false;
 
         if (isNetFault && finalSim.HasNet)
         {
@@ -366,6 +375,15 @@ public static class ServePhysicsFitter
             bounceTime = contactTime + finalSim.TLand;
 
             (isIn, callDetail) = ClassifyLanding(bounceFromNet.Value, bounceWorld.Value.Y, contactWorld.Y, isFar);
+
+            if (covariance is not null &&
+                EstimateBounceSigma(bestP, ctx, finalSim, covariance, Math.Max(tMaxSim, 2.0)) is { } bounceSigma)
+            {
+                bounceSigmaNet = bounceSigma.NetM;
+                bounceSigmaCentre = bounceSigma.CentreM;
+                isCloseCall = IsCloseLanding(bounceFromNet.Value, bounceWorld.Value.Y, contactWorld.Y, isFar, isIn,
+                    CloseCallSigmas * bounceSigma.NetM, CloseCallSigmas * bounceSigma.CentreM);
+            }
         }
         else
         {
@@ -416,7 +434,10 @@ public static class ServePhysicsFitter
             FittedPathWorld: pathWorld,
             FlightAverageSpeedKmh: isNetFault ? null : ComputeFlightAverageSpeed(finalSim, finalBuf),
             FlightEndSpeedKmh: isNetFault ? finalSim.SpeedAtNetMs * 3.6
-                : finalSim.HasLand ? finalSim.SpeedAtLandingMs * 3.6 : null);
+                : finalSim.HasLand ? finalSim.SpeedAtLandingMs * 3.6 : null,
+            BounceSigmaNetM: bounceSigmaNet,
+            BounceSigmaCentreM: bounceSigmaCentre,
+            IsCloseCall: isCloseCall);
     }
 
     /// <summary>
@@ -653,7 +674,7 @@ public static class ServePhysicsFitter
         return (p, cost, iter + 1, converged);
     }
 
-    private static (double SpeedSigKmh, double ElevSigDeg, double SpinSigRpm, double HeightSigM, double RmsPx, int Inliers)
+    private static (double SpeedSigKmh, double ElevSigDeg, double SpinSigRpm, double HeightSigM, double RmsPx, int Inliers, double[,]? Covariance)
         EstimateUncertaintyAndRms(
             double[] p,
             FitContext ctx,
@@ -738,7 +759,15 @@ public static class ServePhysicsFitter
         var spinSigRpm = Math.Clamp(double.Hypot(sdSpin, Math.Max(160.0, 0.15 * Math.Abs(p[3]))), 160.0, 2000.0);
         var heightSigM = Math.Clamp(sdH, 0.04, 0.50);
 
-        return (speedSigKmh, elevSigDeg, spinSigRpm, heightSigM, rmsPx, inliers);
+        var covariance = InvertFull(fisher);
+        if (covariance is not null)
+        {
+            for (var a = 0; a < ParamCount; a++)
+                for (var b = 0; b < ParamCount; b++)
+                    covariance[a, b] *= chi2Scale;
+        }
+
+        return (speedSigKmh, elevSigDeg, spinSigRpm, heightSigM, rmsPx, inliers, covariance);
     }
 
     private static double[] EvaluateResiduals(
@@ -1064,6 +1093,97 @@ public static class ServePhysicsFitter
             n++;
         }
         return n > 0 ? Math.Sqrt(sumSq / n) : double.PositiveInfinity;
+    }
+
+    private static double[,]? InvertFull(double[,] symPosDef)
+    {
+        var n = symPosDef.GetLength(0);
+        var inv = new double[n, n];
+        var rhs = new double[n];
+        for (var i = 0; i < n; i++)
+        {
+            Array.Clear(rhs);
+            rhs[i] = 1.0;
+            var col = HomographySolver.SolveLinearSystem(symPosDef, rhs);
+            if (col is null) return null;
+            for (var j = 0; j < n; j++)
+            {
+                if (!double.IsFinite(col[j])) return null;
+                inv[j, i] = col[j];
+            }
+        }
+        return inv;
+    }
+
+    /// <summary>
+    /// Bounce position sigma (along the court, across the court) by linear propagation of the parameter covariance
+    /// through the simulated landing point: sigma^2 = g C g^T with g from forward differences of the landing.
+    /// Contact time and readout (indices 8, 9) do not move the landing and are skipped.
+    /// </summary>
+    private static (double NetM, double CentreM)? EstimateBounceSigma(
+        double[] p,
+        FitContext ctx,
+        FastSimSummary baseSim,
+        double[,] covariance,
+        double tMax)
+    {
+        const int landingParams = 8;
+        var gx = new double[landingParams];
+        var gy = new double[landingParams];
+        var probe = new double[ParamCount];
+        var buf = new Vec3[(int)Math.Ceiling(tMax / FinalDt) + 4];
+
+        for (var k = 0; k < landingParams; k++)
+        {
+            Array.Copy(p, probe, ParamCount);
+            var h = DiffStep[k];
+            if (p[k] + h > GetUpperBound(k, ctx))
+                h = -h;
+            probe[k] = p[k] + h;
+            var sim = SimulateCanonical(probe, ctx.Surface, ctx.LiftScale, FinalDt, tMax, doBounce: true, buf);
+            if (!sim.HasLand)
+                return null;
+            gx[k] = (sim.XLand - baseSim.XLand) / h;
+            gy[k] = (sim.YLand - baseSim.YLand) / h;
+        }
+
+        double varX = 0.0, varY = 0.0;
+        for (var a = 0; a < landingParams; a++)
+        {
+            for (var b = 0; b < landingParams; b++)
+            {
+                varX += gx[a] * covariance[a, b] * gx[b];
+                varY += gy[a] * covariance[a, b] * gy[b];
+            }
+        }
+
+        if (!double.IsFinite(varX) || !double.IsFinite(varY))
+            return null;
+        return (Math.Sqrt(Math.Max(0.0, varX)), Math.Sqrt(Math.Max(0.0, varY)));
+    }
+
+    /// <summary>True when moving the landing by up to the given margins along and across the court changes the in/fault call.</summary>
+    public static bool IsCloseLanding(
+        double bounceFromNetM,
+        double bounceWorldY,
+        double contactWorldY,
+        bool isFar,
+        bool isIn,
+        double marginNetM,
+        double marginCentreM)
+    {
+        const int steps = 4;
+        for (var i = -steps; i <= steps; i++)
+        {
+            for (var j = -steps; j <= steps; j++)
+            {
+                var x = bounceFromNetM + marginNetM * i / steps;
+                var y = bounceWorldY + marginCentreM * j / steps;
+                if (ClassifyLanding(x, y, contactWorldY, isFar).IsIn != isIn)
+                    return true;
+            }
+        }
+        return false;
     }
 
     private static double[] InvertDiagonal(double[,] symPosDef)

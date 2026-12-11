@@ -10,6 +10,21 @@ namespace ServeLab.Core.Tests;
 
 public sealed class PhysicsFitAndSessionTests
 {
+    [Theory]
+    // bounce from net, across, margin along, margin across, expected close (server at y = +1.0, box on y < 0)
+    [InlineData(6.30, -2.0, 0.15, 0.15, false)]  // 0.17 m inside the 6.47 m limit, beyond the 0.15 m margin
+    [InlineData(6.40, -2.0, 0.15, 0.15, true)]   // 0.07 m inside the limit
+    [InlineData(6.60, -2.0, 0.15, 0.15, true)]   // 0.13 m long
+    [InlineData(7.20, -2.0, 0.15, 0.15, false)]  // clearly long
+    [InlineData(5.00, -2.0, 0.15, 0.15, false)]  // clearly in
+    [InlineData(5.00, -4.10, 0.15, 0.15, true)]  // on the sideline (limit 4.185 m)
+    [InlineData(5.00, 0.05, 0.15, 0.15, true)]   // 0.09 m from the centre-line limit (+0.14 m, server side)
+    public void IsCloseLanding_FlagsCallsThatChangeWithinTheMargin(double fromNet, double y, double marginNet, double marginY, bool expected)
+    {
+        var isIn = fromNet <= 6.47 && Math.Abs(y) <= 4.185 && y <= 0.14;
+        Assert.Equal(expected, ServePhysicsFitter.IsCloseLanding(fromNet, y, contactWorldY: 1.0, isFar: false, isIn, marginNet, marginY));
+    }
+
     [Fact]
     public void ServePhysicsFitter_SyntheticNearServeWithRollingShutterAndOutlier_RecoversPhysicsAndSpeed()
     {
@@ -67,6 +82,8 @@ public sealed class PhysicsFitAndSessionTests
         var bncErr = double.Hypot(fit.BounceWorld!.Value.X - sim.XLand!.Value, fit.BounceWorld.Value.Y - sim.YLand!.Value);
         Assert.True(bncErr <= 0.18, $"Bounce error {bncErr:F3} m > 0.18 m");
         Assert.True(fit.SpeedSigmaKmh > 0.5 && fit.LaunchAngleSigmaDeg > 0.1 && fit.SpinSigmaRpm >= 160.0);
+        Assert.InRange(fit.BounceSigmaNetM!.Value, 0.001, 1.0);
+        Assert.InRange(fit.BounceSigmaCentreM!.Value, 0.001, 1.0);
         Assert.NotEmpty(fit.FittedPathWorld);
         Assert.True(sw.ElapsedMilliseconds < 250, $"Single serve fit took {sw.ElapsedMilliseconds} ms (expected < 250 ms).");
     }

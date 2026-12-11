@@ -48,10 +48,19 @@
                 Median of @seed.ServeCount serve@(seed.ServeCount == 1 ? "" : "s")@(seed.DroppedCount > 0 ? $" ({seed.DroppedCount} left out: speed more than 30% from the others)" : "").
                 All values below are editable; Reset brings them back.
             </p>
+            <p data-testid="seed-calls">
+                @seed.InCount in · @seed.FaultCount fault@(seed.CloseCount > 0 ? $" · {seed.CloseCount} too close to the line to call" : "")
+            </p>
             <dl class="lab-speeds" aria-label="Measured starting values">
                 <div>
                     <dt>Impact speed</dt>
                     <dd id="seed-speed">@FormatSpeed(seed.SpeedKmh)</dd>
+                    <dd class="lab-speed-detail">Measured, off the racket</dd>
+                </div>
+                <div>
+                    <dt>Calibrated Travel Avg</dt>
+                    <dd id="seed-travel-speed">@FormatSpeed(ServeTravelCalibration.BlendTravelAndBounce(seed.TravelAverageKmh, seed.BounceSpeedKmh, _bounceWeightPercent))</dd>
+                    <dd class="lab-speed-detail">For comparing with radar or other apps</dd>
                 </div>
                 <div>
                     <dt>Spin</dt>
@@ -78,6 +87,7 @@
                     }
                 </div>
             </dl>
+            @LabSpeedSetting(seed.SpeedKmh)
             <button class="lab-chip" @onclick="ClearVideoSeedAsync" data-testid="btn-clear-seed">Back to my own settings</button>
         </section>
     }
@@ -107,6 +117,7 @@
             @if (measurement.SpeedKmh.HasValue)
             {
                 <p class="lab-speed-warning">Impact speed unreliable</p>
+                @LabSpeedSetting(measurement.SpeedKmh.Value)
             }
             @if (!measurement.IsNetFault && measurement.FlightAverageSpeedKmh.HasValue && measurement.FlightEndSpeedKmh.HasValue)
             {
@@ -504,6 +515,8 @@
     private IReadOnlyList<StandingBackPoint> _sweep = [];
     private readonly List<PinnedServe> _pins = [];
     private int _bounceWeightPercent = ServeTravelCalibration.DefaultBounceWeightPercent;
+    private int _labSpeedPercent = 90;
+    private double LabSpeedFraction => _labSpeedPercent / 100.0;
     private ServeMeasurement? _appliedVideoServe;
     private IReadOnlyList<ServeSetSeed> _seeds = [];
     private ServeSetSeed? _seed;
@@ -529,7 +542,7 @@
         {
             var manual = _manualStateBeforeVideo ?? _state;
             _manualStateBeforeVideo = nearServe is null ? null : manual;
-            _state = nearServe is null ? manual : ApplyVideoMeasurements(manual, nearServe);
+            _state = nearServe is null ? manual : ApplyVideoMeasurements(manual, nearServe, LabSpeedFraction);
             Recompute(recomputeSweep: true);
         }
 
@@ -538,7 +551,7 @@
         _bounceWeightPercent = ServeTravelCalibration.SuggestBounceWeightPercent(fps);
     }
 
-    private static ServeLabState ApplyVideoMeasurements(ServeLabState manual, ServeMeasurement measurement)
+    private static ServeLabState ApplyVideoMeasurements(ServeLabState manual, ServeMeasurement measurement, double speedFraction)
     {
         static double FitControl(double? value, double current, double min, double max) =>
             value is { } measured && double.IsFinite(measured) ? Math.Clamp(measured, min, max) : current;
@@ -546,7 +559,7 @@
         var depth = measurement.IsNetFault ? null : PhysicsConstants.XServiceLine - PhysicsConstants.XNet - measurement.BounceFromNetM;
         return manual with
         {
-            SpeedKmh = FitControl(measurement.SpeedKmh, manual.SpeedKmh, MinLabSpeed, MaxLabSpeed),
+            SpeedKmh = FitControl(measurement.SpeedKmh * speedFraction, manual.SpeedKmh, MinLabSpeed, MaxLabSpeed),
             ContactHeightM = FitControl(measurement.ContactHeightM, manual.ContactHeightM, 1.8, 3.3),
             SpinRpm = FitControl(measurement.TopspinRpm, manual.SpinRpm, -1500, 5000),
             DepthInsideServiceLineM = FitControl(depth, manual.DepthInsideServiceLineM, 0, 6)
@@ -567,7 +580,7 @@
                     if (_appliedVideoServe is { } videoServe)
                     {
                         _manualStateBeforeVideo = parsed;
-                        _state = ApplyVideoMeasurements(parsed, videoServe);
+                        _state = ApplyVideoMeasurements(parsed, videoServe, LabSpeedFraction);
                     }
                     else
                     {
@@ -622,7 +635,29 @@
             _manualStateBeforeVideo ??= _state;
         _seed = seed;
         _bounceWeightPercent = ServeTravelCalibration.SuggestBounceWeightPercent(_videoFps);
-        Boot(seed.ApplyTo(ServeLabState.Default));
+        Boot(seed.ApplyTo(ServeLabState.Default, LabSpeedFraction));
+    }
+
+    // Lab speed setting: the speed slider starts at this share of the measured impact speed.
+    private RenderFragment LabSpeedSetting(double measuredKmh) => __builder =>
+    {
+        <div class="lab-ctl lab-speed-start">
+            <label for="lab-speed-percent">
+                Lab speed from video
+                <output id="lab-speed-percent-value" for="lab-speed-percent">@_labSpeedPercent% of measured = @FormatSpeed(Math.Clamp(measuredKmh * LabSpeedFraction, MinLabSpeed, MaxLabSpeed))</output>
+            </label>
+            <input type="range" id="lab-speed-percent" min="70" max="110" step="1"
+                   value="@_labSpeedPercent" @oninput="e => OnLabSpeedPercentInput(e, measuredKmh)" />
+        </div>
+    };
+
+    private void OnLabSpeedPercentInput(ChangeEventArgs e, double measuredKmh)
+    {
+        if (!int.TryParse(e.Value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var pct))
+            return;
+        _labSpeedPercent = Math.Clamp(pct, 70, 110);
+        _state = _state with { SpeedKmh = Math.Clamp(measuredKmh * LabSpeedFraction, MinLabSpeed, MaxLabSpeed) };
+        Recompute(recomputeSweep: true);
     }
 
     private Task ClearVideoSeedAsync()
@@ -691,12 +726,12 @@
         _bounceWeightPercent = ServeTravelCalibration.SuggestBounceWeightPercent(_videoFps);
         if (_seed is { } seed)
         {
-            Boot(seed.ApplyTo(ServeLabState.Default));
+            Boot(seed.ApplyTo(ServeLabState.Default, LabSpeedFraction));
         }
         else if (_appliedVideoServe is { } measurement)
         {
             _manualStateBeforeVideo = ServeLabState.Default;
-            Boot(ApplyVideoMeasurements(ServeLabState.Default, measurement));
+            Boot(ApplyVideoMeasurements(ServeLabState.Default, measurement, LabSpeedFraction));
         }
         else
         {

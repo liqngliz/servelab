@@ -19,16 +19,22 @@ public sealed record ServeSetSeed(
     double? AimScatterDeg,
     bool ScatterUncertain,
     bool SpinRough,
-    IReadOnlyList<ServeMeasurement> Serves)
+    IReadOnlyList<ServeMeasurement> Serves,
+    double? TravelAverageKmh = null,
+    double? BounceSpeedKmh = null,
+    int InCount = 0,
+    int FaultCount = 0,
+    int CloseCount = 0)
 {
-    public ServeLabState ApplyTo(ServeLabState state)
+    /// <summary>Measured values on <paramref name="state"/>; the speed slider starts at <paramref name="speedFraction"/> x the median impact speed.</summary>
+    public ServeLabState ApplyTo(ServeLabState state, double speedFraction = 1.0)
     {
         static double Fit(double? value, double current, double min, double max) =>
             value is { } v && double.IsFinite(v) ? Math.Clamp(v, min, max) : current;
 
         return state with
         {
-            SpeedKmh = Fit(SpeedKmh, state.SpeedKmh, 40, 250),
+            SpeedKmh = Fit(SpeedKmh * speedFraction, state.SpeedKmh, 40, 250),
             SpinRpm = Fit(TopspinRpm, state.SpinRpm, -1500, 5000),
             ContactHeightM = Fit(ContactHeightM, state.ContactHeightM, 1.8, 3.3),
             DepthInsideServiceLineM = Fit(DepthInsideServiceLineM, state.DepthInsideServiceLineM, 0, 6),
@@ -45,9 +51,9 @@ public static class ServeSetSeeds
     private const double ServiceBoxLengthM = PhysicsConstants.XServiceLine - PhysicsConstants.XNet;
 
     /// <summary>
-    /// Seeds for "All serves" and, when at least 2 of each are labelled, "1st serves" and "2nd serves".
-    /// Uses near-end serves with a fitted speed, minus the ones in <paramref name="removed"/> (indices into
-    /// result.Measurements, from serve review).
+    /// One seed for the whole upload, with no 1st/2nd split: a practice video gives no way to tell them apart
+    /// (owner decision 12 Dec 2026). Uses near-end serves with a fitted speed, minus the ones in
+    /// <paramref name="removed"/> (indices into result.Measurements, from serve review).
     /// </summary>
     public static IReadOnlyList<ServeSetSeed> FromResult(VideoAnalysisResult result, IReadOnlySet<int>? removed = null)
     {
@@ -55,18 +61,7 @@ public static class ServeSetSeeds
             .Where((m, i) => removed?.Contains(i) != true && m.Serve.ServerEnd == CourtEnd.Near && m.SpeedKmh is > 0)
             .ToList();
         var spinRough = result.Quality?.ShowSpinAsCategoryOnly == true;
-
-        var first = usable.Where(m => m.Serve.ServeNumber == ServeNumber.First).ToList();
-        var second = usable.Where(m => m.Serve.ServeNumber == ServeNumber.Second).ToList();
-        if (first.Count < 2 || second.Count < 2)
-            return Seed("All serves", usable, spinRough) is { } only ? [only] : [];
-
-        // The 30% rule applies within a serve type; "All serves" joins what each type kept.
-        var s1 = Seed("1st serves", first, spinRough)!;
-        var s2 = Seed("2nd serves", second, spinRough)!;
-        var rest = usable.Except(first).Except(second).ToList();
-        var all = Seed("All serves", [.. s1.Serves, .. s2.Serves, .. rest], spinRough, dropOutliers: false)!;
-        return [all with { DroppedCount = s1.DroppedCount + s2.DroppedCount }, s1, s2];
+        return Seed("Your serves", usable, spinRough) is { } seed ? [seed] : [];
     }
 
     public static ServeSetSeed? Seed(string label, IReadOnlyList<ServeMeasurement> serves, bool spinRough = false, bool dropOutliers = true)
@@ -100,7 +95,12 @@ public static class ServeSetSeeds
             AimScatterDeg: stats is { TrueScatterDeg: > 0 } ? stats.TrueScatterDeg : null,
             ScatterUncertain: stats?.IsScatterUncertain ?? true,
             SpinRough: spinRough,
-            Serves: kept);
+            Serves: kept,
+            TravelAverageKmh: Median(cleared.Where(m => m.FlightAverageSpeedKmh.HasValue).Select(m => m.FlightAverageSpeedKmh!.Value)),
+            BounceSpeedKmh: Median(cleared.Where(m => m.FlightEndSpeedKmh.HasValue).Select(m => m.FlightEndSpeedKmh!.Value)),
+            InCount: kept.Count(m => !m.IsCloseCall && m.Result == ServeResult.In),
+            FaultCount: kept.Count(m => !m.IsCloseCall && m.Result == ServeResult.Fault),
+            CloseCount: kept.Count(m => m.IsCloseCall));
     }
 
     public static double? Median(IEnumerable<double> values)

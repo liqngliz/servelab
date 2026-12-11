@@ -124,7 +124,10 @@ public sealed record ServeMeasurement(
     bool AudioBounceAccepted = false,
     IReadOnlyList<Vec3>? FittedPathWorld = null,
     double? FlightAverageSpeedKmh = null,
-    double? FlightEndSpeedKmh = null);
+    double? FlightEndSpeedKmh = null,
+    double? BounceSigmaNetM = null,
+    double? BounceSigmaCentreM = null,
+    bool IsCloseCall = false);
 
 public sealed record VideoAnalysisResult(
     VideoMetadata Metadata,

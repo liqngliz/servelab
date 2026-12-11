@@ -54,12 +54,12 @@ public sealed class ServeSetSeedsTests
     }
 
     [Fact]
-    public void FromResult_SplitsFirstAndSecondServesAndSkipsFarEndAndRemoved()
+    public void FromResult_OneSeedForAllServes_SkipsFarEndAndRemoved()
     {
         var measurements = new[]
         {
             Serve(180, 800, 2.7, 5.0), Serve(185, 700, 2.7, 5.2),
-            Serve(130, 2500, 2.6, 4.0, ServeNumber.Second), Serve(135, 2600, 2.6, 4.2, ServeNumber.Second),
+            Serve(170, 2500, 2.6, 4.0, ServeNumber.Second), Serve(175, 2600, 2.6, 4.2, ServeNumber.Second),
             Serve(200, 500, 2.7, 5.0, end: CourtEnd.Far),
             Serve(120, 2400, 2.6, 4.0, ServeNumber.Second)
         };
@@ -68,9 +68,21 @@ public sealed class ServeSetSeedsTests
 
         var seeds = ServeSetSeeds.FromResult(result, removed: new HashSet<int> { 5 });
 
-        Assert.Equal(["All serves", "1st serves", "2nd serves"], seeds.Select(s => s.Label));
-        Assert.Equal(4, seeds[0].ServeCount);
-        Assert.Equal(182.5, seeds[1].SpeedKmh, 6);
-        Assert.Equal(132.5, seeds[2].SpeedKmh, 6);
+        var seed = Assert.Single(seeds);
+        Assert.Equal("Your serves", seed.Label);
+        Assert.Equal(4, seed.ServeCount);
+        Assert.Equal(177.5, seed.SpeedKmh, 6);
+        Assert.Equal(4, seed.InCount);
+        Assert.Equal(0, seed.CloseCount);
+    }
+
+    [Fact]
+    public void ApplyTo_StartsTheSpeedSliderAtTheChosenShareOfMeasuredImpact()
+    {
+        var seed = ServeSetSeeds.Seed("Your serves", [Serve(160, 1000, 2.6, 5.0), Serve(170, 1000, 2.6, 5.0)])!;
+
+        Assert.Equal(165.0, seed.SpeedKmh, 6);
+        Assert.Equal(148.5, seed.ApplyTo(ServeLabState.Default, 0.90).SpeedKmh, 6);
+        Assert.Equal(165.0, seed.ApplyTo(ServeLabState.Default).SpeedKmh, 6);
     }
 }

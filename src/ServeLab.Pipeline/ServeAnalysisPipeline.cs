@@ -291,7 +291,10 @@ public sealed class ServeAnalysisPipeline(
             AudioBounceAccepted: tw.Timing.AudioBounceAccepted,
             FittedPathWorld: fit.FittedPathWorld,
             FlightAverageSpeedKmh: fit.FlightAverageSpeedKmh,
-            FlightEndSpeedKmh: fit.FlightEndSpeedKmh);
+            FlightEndSpeedKmh: fit.FlightEndSpeedKmh,
+            BounceSigmaNetM: fit.BounceSigmaNetM,
+            BounceSigmaCentreM: fit.BounceSigmaCentreM,
+            IsCloseCall: fit.IsCloseCall);
 
         return (fit, measurement);
     }

@@ -41,7 +41,13 @@ public sealed class ServeLabVideoE2ETests(ServeLabWebFixture fixture)
 
             var expected = $"{speed.ToString("F1", CultureInfo.InvariantCulture)} km/h";
             await Assertions.Expect(page.Locator("#seed-speed")).ToContainTextAsync(expected);
+            // The lab speed slider starts at 90% of the measured impact speed; the setting moves it.
+            var labStart = $"{(speed * 0.90).ToString("F1", CultureInfo.InvariantCulture)} km/h";
+            await Assertions.Expect(page.Locator("#impact-speed")).ToContainTextAsync(labStart);
+            await page.Locator("#lab-speed-percent").EvaluateAsync(
+                "el => { el.value = '100'; el.dispatchEvent(new Event('input', { bubbles: true })); }");
             await Assertions.Expect(page.Locator("#impact-speed")).ToContainTextAsync(expected);
+            await Assertions.Expect(page.Locator("#seed-travel-speed")).ToContainTextAsync("km/h");
             await Assertions.Expect(page.Locator("#seed-height")).ToContainTextAsync($"{height.ToString("F2", CultureInfo.InvariantCulture)} m");
             await Assertions.Expect(page.Locator("[data-testid='seed-summary']")).ToContainTextAsync("Median of 1 serve");
 
