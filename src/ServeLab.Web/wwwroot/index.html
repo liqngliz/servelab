@@ -20,6 +20,10 @@
             <circle r="40%" cx="50%" cy="50%" />
         </svg>
         <div class="loading-progress-text"></div>
+        <p class="loading-note">
+            Loading the analysis engine<span id="loading-bytes"></span>.<br />
+            The first visit downloads about 6 MB and can take a minute on a slow connection; later visits load from the browser cache.
+        </p>
     </div>
 
     <div id="blazor-error-ui">
@@ -27,7 +31,38 @@
         <a href="." class="reload">Reload</a>
         <span class="dismiss">×</span>
     </div>
-    <script src="_framework/blazor.webassembly#[.{fingerprint}].js"></script>
+    <script src="_framework/blazor.webassembly#[.{fingerprint}].js" autostart="false"></script>
+    <script>
+        // The default loader counts files, so it sits near 97% while the largest file (the AOT runtime,
+        // about 6 MB) downloads. Show the bytes received as well.
+        (() => {
+            let bytes = 0;
+            const label = document.getElementById('loading-bytes');
+            const update = () => { if (label) label.textContent = ` (${(bytes / 1048576).toFixed(1)} MB)`; };
+            Blazor.start({
+                loadBootResource(type, name, defaultUri, integrity) {
+                    if (type === 'dotnetjs') return defaultUri;
+                    return fetch(defaultUri, { cache: 'no-cache', integrity: integrity || undefined }).then((res) => {
+                        if (!res.ok || !res.body) return res;
+                        const reader = res.body.getReader();
+                        const body = new ReadableStream({
+                            async pull(controller) {
+                                const { done, value } = await reader.read();
+                                if (done) { controller.close(); return; }
+                                bytes += value.byteLength;
+                                update();
+                                controller.enqueue(value);
+                            }
+                        });
+                        const headers = new Headers();
+                        const type = res.headers.get('content-type');
+                        if (type) headers.set('content-type', type);
+                        return new Response(body, { status: res.status, statusText: res.statusText, headers });
+                    });
+                }
+            });
+        })();
+    </script>
 </body>
 
 </html>

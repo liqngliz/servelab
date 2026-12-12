@@ -203,3 +203,13 @@ h1:focus {
 .loading-progress-text:after {
     content: var(--blazor-load-percentage-text, "Loading");
 }
+
+.loading-note {
+    position: absolute;
+    inset: calc(20vh + 7.5rem) 1rem auto 1rem;
+    max-width: 30rem;
+    margin: 0 auto;
+    text-align: center;
+    font-size: 0.9rem;
+    color: var(--sl-mute);
+}
