@@ -59,6 +59,9 @@ public sealed record ScoredServe(
 /// </summary>
 public static class ServeCandidateScorer
 {
+    /// <summary>Edit cuts are found on the 5 fps pass-1 samples: a cut lies up to one sample (0.2 s) before its time.</summary>
+    public const double CutTimeUncertaintySeconds = 0.2;
+
     public const double MinServeSpacingSeconds = 2.2;
     public const double DefaultPreContactWindowSeconds = 1.6;
     public const double DefaultPostContactWindowSeconds = 1.5;
@@ -367,8 +370,11 @@ public static class ServeCandidateScorer
         var hasFollowingRally = DetectFollowingRally(contactSec, candidate.CutAfterSeconds, allAudioOnsets, balls, frameHeight);
 
         // Serve window covers toss prep through bounce (~1.5 s after contact), clamped to edit cuts.
+        // A cut's time is the first pass-1 sample of the new shot, so the shot can change up to one sample earlier:
+        // end the window one sample before the cut, so court calibration never sees the next shot's framing.
         var startSec = Math.Max(candidate.CutBeforeSeconds, Math.Max(0.0, contactSec - DefaultPreContactWindowSeconds));
-        var endSec = Math.Min(durationSeconds, Math.Min(candidate.CutAfterSeconds, contactSec + DefaultPostContactWindowSeconds));
+        var cutEnd = candidate.CutAfterSeconds < durationSeconds ? candidate.CutAfterSeconds - CutTimeUncertaintySeconds : candidate.CutAfterSeconds;
+        var endSec = Math.Min(durationSeconds, Math.Min(cutEnd, contactSec + DefaultPostContactWindowSeconds));
         if (endSec < contactSec + 0.5)
         {
             reason = $"short-end(t={contactSec:F2},cutAfter={candidate.CutAfterSeconds:F2})";
@@ -466,7 +472,8 @@ public static class ServeCandidateScorer
             var cutBefore = FindLastCutBefore(cuts, contact);
             var cutAfter = FindNextCutAfter(cuts, contact, durationSeconds);
             var start = Math.Max(cutBefore, Math.Max(0.0, contact - DefaultPreContactWindowSeconds));
-            var end = Math.Min(durationSeconds, Math.Min(cutAfter, contact + DefaultPostContactWindowSeconds));
+            var cutEnd = cutAfter < durationSeconds ? cutAfter - CutTimeUncertaintySeconds : cutAfter;
+            var end = Math.Min(durationSeconds, Math.Min(cutEnd, contact + DefaultPostContactWindowSeconds));
             refined.Add(c with { ContactSeconds = contact, StartSeconds = start, EndSeconds = end });
         }
 
