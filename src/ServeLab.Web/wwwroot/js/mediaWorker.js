@@ -565,6 +565,40 @@ const MEAN = [0.485, 0.456, 0.406];
 const INV_STD = [1 / 0.229, 1 / 0.224, 1 / 0.225];
 const models = new Map();
 
+// WebGPU device loss (GPU reset, driver timeout, memory pressure; common on phones): drop the WebGPU sessions and
+// retry once on a fresh one; on a second loss, run every model on WebAssembly for the rest of this worker.
+let gpuLost = false;
+let gpuFailures = 0;
+
+function isGpuFailure(err) {
+    return /device.*lost|lost.*device|mapAsync|GPUBuffer|webgpu/i.test(String(err?.message ?? err));
+}
+
+function effectiveBackend(backend) {
+    return gpuLost && backend.startsWith('webgpu') ? 'wasm' : backend;
+}
+
+/** Runs one inference and returns the first output's data, recovering from a lost WebGPU device. */
+async function runModel(name, backend, makeFeeds) {
+    for (;;) {
+        const b = effectiveBackend(backend);
+        try {
+            const sess = await session(name, b);
+            const out = await sess.run(makeFeeds(sess));
+            const tensor = out[sess.outputNames[0]];
+            const data = await tensor.getData();
+            tensor.dispose?.();
+            return data;
+        } catch (err) {
+            if (!b.startsWith('webgpu') || !isGpuFailure(err)) throw err;
+            for (const k of [...models.keys()]) if (k.includes('|webgpu')) models.delete(k);
+            gpuFailures++;
+            if (gpuFailures >= 2) gpuLost = true;
+            console.warn(`WebGPU failed (${gpuFailures}); ${gpuLost ? 'continuing on WebAssembly' : 'retrying on a new session'}.`, err);
+        }
+    }
+}
+
 async function session(name, backend) {
     const key = `${name}|${backend}`;
     if (!models.has(key)) {
@@ -582,7 +616,12 @@ async function session(name, backend) {
             });
         })());
     }
-    return models.get(key);
+    try {
+        return await models.get(key);
+    } catch (err) {
+        models.delete(key); // do not cache a failed load
+        throw err;
+    }
 }
 
 function isMasked(nx, ny, masks) {
@@ -724,7 +763,7 @@ async function forEachFullFrame(ptsList, consume) {
 async function runWasb(m) {
     // onnxruntime-web 1.31.1: the WebGPU NHWC layout conversion gives wrong WASB heatmaps (max ~0.06 instead of
     // ~0.86 on the same frames); the NCHW layout matches the WASM and native results.
-    const sess = await session('wasb_tennis.onnx', m.backend === 'webgpu' ? 'webgpu-nchw' : m.backend);
+    const wasbBackend = m.backend === 'webgpu' ? 'webgpu-nchw' : m.backend;
     const triples = m.triples.map((tr) => ({ pts: tr.timestamps.map((t) => Math.round(t * 1e6)), from: tr.emitFrom, to: tr.emitTo }));
     const uses = new Map();
     for (const tr of triples) for (const t of tr.pts) uses.set(t, (uses.get(t) ?? 0) + 1);
@@ -742,10 +781,8 @@ async function runWasb(m) {
                 fillWasbFrame(f.rgba, f.w, f.h, input, k * 3 * WASB_PLANE, m.masks, m.crop);
             }
             const t0 = performance.now();
-            const out = await sess.run({ [sess.inputNames[0]]: new ort.Tensor('float32', input, [1, 9, WASB_H, WASB_W]) });
-            const tensor = out[sess.outputNames[0]];
-            const heat = await tensor.getData();
-            tensor.dispose?.();
+            const heat = await runModel('wasb_tennis.onnx', wasbBackend,
+                (sess) => ({ [sess.inputNames[0]]: new ort.Tensor('float32', input, [1, 9, WASB_H, WASB_W]) }));
             ms += performance.now() - t0;
             for (let slot = tr.from; slot < tr.to; slot++) {
                 const idx = [];
@@ -777,11 +814,10 @@ async function runWasb(m) {
     const packed = new Uint8Array(total);
     let off = 0;
     for (const p of parts) { packed.set(new Uint8Array(p.buffer, p.byteOffset, p.byteLength), off); off += p.byteLength; }
-    return { pixels: packed, inferenceMs: ms };
+    return { pixels: packed, inferenceMs: ms, gpuFailures, gpuLost };
 }
 
 async function runPose(m) {
-    const sess = await session('movenet_multipose_lightning.onnx', m.backend);
     const pts = m.timestamps.map((t) => Math.round(t * 1e6));
     const results = new Map();
     let ms = 0;
@@ -790,19 +826,27 @@ async function runPose(m) {
         const input = new Int32Array(g.tw * g.th * 3);
         fillMoveNet(rgba, w, h, g, input, m.masks);
         const t0 = performance.now();
-        const out = await sess.run({ [sess.inputNames[0]]: new ort.Tensor('int32', input, [1, g.th, g.tw, 3]) });
-        const tensor = out[sess.outputNames[0]];
-        results.set(t, Float32Array.from(await tensor.getData()));
-        tensor.dispose?.();
+        const data = await runModel('movenet_multipose_lightning.onnx', m.backend,
+            (sess) => ({ [sess.inputNames[0]]: new ort.Tensor('int32', input, [1, g.th, g.tw, 3]) }));
+        results.set(t, Float32Array.from(data));
         ms += performance.now() - t0;
     });
     const per = 6 * 56;
     const packed = new Float32Array(pts.length * per);
     pts.forEach((t, k) => { const r = results.get(t); if (r) packed.set(r.subarray(0, per), k * per); });
-    return { pixels: new Uint8Array(packed.buffer), inferenceMs: ms };
+    return { pixels: new Uint8Array(packed.buffer), inferenceMs: ms, gpuFailures, gpuLost };
+}
+
+// Test hook: destroys the WebGPU device ORT uses, which reproduces a lost device on the next run.
+async function loseGpuForTest() {
+    const device = await ort.env?.webgpu?.device;
+    if (device && typeof device.destroy === 'function') device.destroy();
+    return { destroyed: !!device, gpuFailures, gpuLost };
 }
 
 const handlers = {
+    loseGpuForTest: () => loseGpuForTest(),
+    gpuStatus: async () => ({ gpuFailures, gpuLost }),
     open: (m) => openFile(m.file),
     beginRead: (m) => beginRead(m.start, m.end, m.targetFps, m.maxWidth, m.pixels),
     beginReadAt: (m) => beginReadAt(m.timestamps, m.maxWidth),

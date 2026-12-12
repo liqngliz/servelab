@@ -98,6 +98,7 @@ export async function runWasb(sessionId, request) {
     const session = sessions.get(sessionId);
     const r = await call(session, 'runWasb', request);
     session.lastPixels = r.pixels;
+    lastGpu = { gpuFailures: r.gpuFailures, gpuLost: r.gpuLost };
     return { inferenceMs: r.inferenceMs };
 }
 
@@ -106,5 +107,18 @@ export async function runPose(sessionId, request) {
     const session = sessions.get(sessionId);
     const r = await call(session, 'runPose', request);
     session.lastPixels = r.pixels;
+    lastGpu = { gpuFailures: r.gpuFailures, gpuLost: r.gpuLost };
     return { inferenceMs: r.inferenceMs };
+}
+
+// Test hooks: lose the WebGPU device in every open session's worker, and read the recovery state.
+export async function loseGpuForTest() {
+    return await Promise.all([...sessions.values()].map((s) => call(s, 'loseGpuForTest')));
+}
+
+// WebGPU recovery state reported by the last model run (kept after the session closes).
+let lastGpu = { gpuFailures: 0, gpuLost: false };
+
+export function gpuStatus() {
+    return lastGpu;
 }
