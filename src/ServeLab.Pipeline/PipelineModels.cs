@@ -128,7 +128,8 @@ public sealed record ServeMeasurement(
     double? BounceSigmaNetM = null,
     double? BounceSigmaCentreM = null,
     bool IsCloseCall = false,
-    ServeOverlay? Overlay = null);
+    ServeOverlay? Overlay = null,
+    bool CameraDisputed = false);
 
 /// <summary>Pixel point (display pixels of the source video) at a time in seconds.</summary>
 public readonly record struct OverlayPoint(double T, double X, double Y);

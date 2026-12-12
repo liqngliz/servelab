@@ -105,9 +105,11 @@ public static class ServeSetSeeds
 
     /// <summary>
     /// A serve counts when the fit gave a speed below its upper bound and a landing or net impact. A fit at the
-    /// bound or with no landing ("unknown") did not find the serve's flight.
+    /// bound or with no landing ("unknown") did not find the serve's flight. A serve whose court camera disagrees
+    /// with a better-calibrated serve of the session (CameraDisputed) does not count either.
     /// </summary>
     public static bool IsMeasured(ServeMeasurement m) =>
+        !m.CameraDisputed &&
         m.SpeedKmh is > 0 and var kmh && kmh < ServePhysicsFitter.MaxLaunchSpeedKmh - 0.5 &&
         m.Result != ServeResult.Unknown &&
         !string.Equals(m.CallDetail, "unknown", StringComparison.OrdinalIgnoreCase);

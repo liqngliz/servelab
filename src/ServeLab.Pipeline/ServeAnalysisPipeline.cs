@@ -145,14 +145,17 @@ public sealed class ServeAnalysisPipeline(
             ? windows.Select(tw => FitTrackedWindow(tw, sessionReadout, surf)).ToList()
             : firstPassFits;
 
-        var measurements = finalFits.Select(x => x.Measurement).ToList();
+        var disputed = FindDisputedCameras(windows.Select(w => (w.RepresentativeCamera, w.CourtCalibration.MedianReprojectionResidualPx)).ToList(), metadata.Width);
+        var measurements = finalFits
+            .Select((x, i) => disputed.Contains(i) ? x.Measurement with { CameraDisputed = true } : x.Measurement)
+            .ToList();
 
         // Build SessionStats (step 11).
         var samples = new List<AnalyzedServeSample>(finalFits.Count);
         for (var i = 0; i < finalFits.Count; i++)
         {
             var (fit, meas) = finalFits[i];
-            if (!fit.IsValid) continue;
+            if (!fit.IsValid || disputed.Contains(i)) continue;
             samples.Add(new AnalyzedServeSample(
                 ServeNumber: ToDetectedNumber(meas.Serve.ServeNumber),
                 SpeedKmh: fit.SpeedKmh,
@@ -322,6 +325,41 @@ public sealed class ServeAnalysisPipeline(
 
         return track.VisualBounceSeconds is { } bSec && bSec - track.VisualContactSeconds >= 0.24;
     }
+
+    /// <summary>
+    /// Serves whose court camera disagrees with another serve of the session (focal length >12% or position >1.5 m)
+    /// while their court fit is clearly worse (median residual >2 px at 720p and >=1.6x the other's). One phone on a
+    /// fence does not change lens or move metres between serves, so the worse fit locked onto the wrong lines.
+    /// </summary>
+    public static HashSet<int> FindDisputedCameras(IReadOnlyList<(CameraModel? Camera, double ResidualPx)> serves, int imageWidth)
+    {
+        var scale = imageWidth > 0 ? 1280.0 / imageWidth : 1.0;
+        var disputed = new HashSet<int>();
+        for (var i = 0; i < serves.Count; i++)
+        {
+            var ci = serves[i].Camera;
+            var ri = serves[i].ResidualPx * scale;
+            if (ci is null || !double.IsFinite(ri) || ri <= DisputedResidualPx)
+                continue;
+            for (var j = 0; j < serves.Count; j++)
+            {
+                var cj = serves[j].Camera;
+                var rj = serves[j].ResidualPx * scale;
+                if (j == i || cj is null || !double.IsFinite(rj) || ri < rj * DisputedResidualRatio)
+                    continue;
+                if (Math.Abs(ci.FocalLengthPx - cj.FocalLengthPx) > cj.FocalLengthPx * 0.12 ||
+                    (ci.Position - cj.Position).Length() > 1.5)
+                {
+                    disputed.Add(i);
+                    break;
+                }
+            }
+        }
+        return disputed;
+    }
+
+    public const double DisputedResidualPx = 2.0;
+    public const double DisputedResidualRatio = 1.6;
 
     private static IReadOnlyList<TrackedServeWindow> RepairSessionCameras(IReadOnlyList<TrackedServeWindow> windows)
     {

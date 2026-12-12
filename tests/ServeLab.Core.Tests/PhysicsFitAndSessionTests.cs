@@ -365,3 +365,28 @@ public sealed class PhysicsFitAndSessionTests
         return Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
     }
 }
+
+public sealed class DisputedCameraTests
+{
+    private static readonly ServeLab.Core.Calibration.CameraModel Good =
+        ServeLab.Core.Calibration.CameraModel.FromLookAt(1280, 720, 1188, new(-4.5, -0.6, 1.7), new(12, 0, 0));
+    private static readonly ServeLab.Core.Calibration.CameraModel Wrong =
+        ServeLab.Core.Calibration.CameraModel.FromLookAt(1280, 720, 870, new(-9.7, -0.75, 2.26), new(12, 0, 0));
+
+    [Fact]
+    public void WorseFitWithDifferentCamera_IsDisputed()
+    {
+        var d = ServeLab.Pipeline.ServeAnalysisPipeline.FindDisputedCameras([(Wrong, 2.6), (Good, 1.4), (Good, 1.35), (Wrong, 2.65)], 1280);
+        Assert.Equal([0, 3], d.Order());
+    }
+
+    [Fact]
+    public void AgreeingCamerasOrLowResidual_AreNotDisputed()
+    {
+        Assert.Empty(ServeLab.Pipeline.ServeAnalysisPipeline.FindDisputedCameras([(Good, 2.6), (Good, 1.4)], 1280));
+        Assert.Empty(ServeLab.Pipeline.ServeAnalysisPipeline.FindDisputedCameras([(Wrong, 1.9), (Good, 1.0)], 1280));
+        Assert.Empty(ServeLab.Pipeline.ServeAnalysisPipeline.FindDisputedCameras([(Wrong, 2.6), (Good, 2.0)], 1280));
+        // 4K: 5 px at 3840 wide is 1.7 px at 720p.
+        Assert.Empty(ServeLab.Pipeline.ServeAnalysisPipeline.FindDisputedCameras([(Wrong, 5.0), (Good, 1.0)], 3840));
+    }
+}

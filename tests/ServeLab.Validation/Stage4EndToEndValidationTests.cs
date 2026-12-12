@@ -314,6 +314,11 @@ public sealed class Stage4EndToEndValidationTests(ITestOutputHelper output, Full
             .Select(row => (Row: row, M: map.TryGetValue(keyIsClipId ? row.ClipId : row.NeutralId, out var m) ? m : null))
             .Where(x => x.M is { Result: not ServeResult.Unknown })
             .ToList();
+        var disputedRows = index
+            .Select(row => (Row: row, M: map.TryGetValue(keyIsClipId ? row.ClipId : row.NeutralId, out var m) ? m : null))
+            .Where(x => x.M is { CameraDisputed: true })
+            .ToList();
+        output.WriteLine($"Camera disputed (not measured): {disputedRows.Count} [{string.Join(", ", disputedRows.Select(x => x.Row.ClipId))}]");
         foreach (var group in rows.GroupBy(x => x.Row.RecordingGroup).OrderBy(g => g.Key).Prepend(rows.GroupBy(_ => "all").Single()))
         {
             var close = group.Where(x => x.M!.IsCloseCall).ToList();
