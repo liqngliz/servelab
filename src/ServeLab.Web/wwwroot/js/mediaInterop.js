@@ -98,7 +98,7 @@ export async function runWasb(sessionId, request) {
     const session = sessions.get(sessionId);
     const r = await call(session, 'runWasb', request);
     session.lastPixels = r.pixels;
-    lastGpu = { gpuFailures: r.gpuFailures, gpuLost: r.gpuLost };
+    lastGpu = { gpuFailures: r.gpuFailures, gpuLost: r.gpuLost, decodeFailures: r.decodeFailures, decodeInSoftware: r.decodeInSoftware };
     return { inferenceMs: r.inferenceMs };
 }
 
@@ -107,7 +107,7 @@ export async function runPose(sessionId, request) {
     const session = sessions.get(sessionId);
     const r = await call(session, 'runPose', request);
     session.lastPixels = r.pixels;
-    lastGpu = { gpuFailures: r.gpuFailures, gpuLost: r.gpuLost };
+    lastGpu = { gpuFailures: r.gpuFailures, gpuLost: r.gpuLost, decodeFailures: r.decodeFailures, decodeInSoftware: r.decodeInSoftware };
     return { inferenceMs: r.inferenceMs };
 }
 
@@ -116,9 +116,14 @@ export async function loseGpuForTest() {
     return await Promise.all([...sessions.values()].map((s) => call(s, 'loseGpuForTest')));
 }
 
-// WebGPU recovery state reported by the last model run (kept after the session closes).
+// WebGPU and video-decode recovery state reported by the last model run (kept after the session closes).
 let lastGpu = { gpuFailures: 0, gpuLost: false };
 
 export function gpuStatus() {
     return lastGpu;
+}
+
+// Test hook: the next hardware decode in every open session gets a corrupted chunk.
+export async function failNextDecodeForTest() {
+    return await Promise.all([...sessions.values()].map((s) => call(s, 'failNextDecodeForTest')));
 }

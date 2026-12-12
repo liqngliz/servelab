@@ -278,14 +278,62 @@ function createRead(wanted, maxWidth) {
         while (key > 0 && !video.samples[key].is_sync) key--;
         rs.nextSample = key;
         rs.lastSample = Math.max(...wanted);
-        rs.decoder = new VideoDecoder({
-            output: (frame) => onFrame(rs, frame),
-            error: (e) => { rs.error = e instanceof Error ? e.message : String(e); wake(rs); }
-        });
-        rs.decoder.configure(video.config);
+        openDecoder(rs);
     }
     reads.set(id, rs);
     return { readId: id, frameCount: wanted.length };
+}
+
+// Hardware decoders on phones fail now and then (resource limits, reclaimed codecs, streams they cannot take).
+// After the first decode error a read reopens in software from the key frame before the first frame it still
+// needs, and every later read in this worker decodes in software.
+let decodeInSoftware = false;
+let decodeFailures = 0;
+let failNextDecodeForTest = false;
+
+function decoderConfig() {
+    return decodeInSoftware ? { ...video.config, hardwareAcceleration: 'prefer-software' } : video.config;
+}
+
+function openDecoder(rs) {
+    const decoder = new VideoDecoder({
+        output: (frame) => onFrame(rs, frame),
+        error: (e) => {
+            if (rs.decoder !== decoder) return;
+            rs.decodeError = e instanceof Error ? e.message : String(e);
+            wake(rs);
+        }
+    });
+    decoder.configure(decoderConfig());
+    rs.decoder = decoder;
+    rs.decodeError = null;
+}
+
+/** Restarts a read's decoding in software after a decode error; false when it already did. */
+async function recoverDecode(rs) {
+    if (rs.softwareRetry || rs.wanted.size === 0) return false;
+    rs.softwareRetry = true;
+    decodeFailures++;
+    console.warn(`Video decode failed (${rs.decodeError}); retrying in software.`);
+    const software = { ...video.config, hardwareAcceleration: 'prefer-software' };
+    try {
+        if (!(await VideoDecoder.isConfigSupported(software)).supported) return false;
+    } catch {
+        return false;
+    }
+    decodeInSoftware = true;
+    if (rs.decoder && rs.decoder.state !== 'closed') rs.decoder.close();
+    if (!video.indexByPts) {
+        video.indexByPts = new Map();
+        video.ptsUs.forEach((pts, i) => video.indexByPts.set(pts, i));
+    }
+    let first = Infinity;
+    for (const pts of rs.wanted) first = Math.min(first, video.indexByPts.get(pts));
+    let key = first;
+    while (key > 0 && !video.samples[key].is_sync) key--;
+    rs.nextSample = key;
+    openDecoder(rs);
+    return true;
 }
 
 function wake(rs) {
@@ -418,26 +466,50 @@ function canvasFrame(rs, frame, t, rot) {
 
 async function pump(rs, want) {
     while (!rs.error && !rs.finished && rs.queue.length < want) {
+        if (rs.decodeError) {
+            if (!(await recoverDecode(rs))) rs.error = rs.decodeError;
+            continue;
+        }
         if (rs.nextSample <= rs.lastSample) {
             if (rs.decoder.decodeQueueSize < FEED_AHEAD) {
                 const to = Math.min(rs.lastSample, rs.nextSample + FEED_AHEAD - 1);
                 const data = await readSampleData(video.samples, rs.nextSample, to);
+                if (rs.decodeError) continue;
+                try {
                 for (let i = rs.nextSample; i <= to; i++) {
                     const s = video.samples[i];
+                    let chunkData = data[i - rs.nextSample];
+                    if (failNextDecodeForTest && !decodeInSoftware) {
+                        failNextDecodeForTest = false;
+                        chunkData = new Uint8Array(chunkData.length).fill(0xff);
+                    }
                     rs.decoder.decode(new EncodedVideoChunk({
                         type: s.is_sync ? 'key' : 'delta',
                         timestamp: video.ptsUs[i],
                         duration: Math.round((s.duration / s.timescale) * 1e6),
-                        data: data[i - rs.nextSample]
+                        data: chunkData
                     }));
+                }
+                } catch (err) {
+                    // decode() throws when the decoder closed after an error, or when it rejects a chunk outright
+                    // (for example a key frame it cannot parse): both are decode errors.
+                    rs.decodeError ??= err instanceof Error ? err.message : String(err);
+                    continue;
                 }
                 rs.nextSample = to + 1;
             } else {
                 await new Promise((r) => { rs.waiters.push(r); setTimeout(r, 5); });
             }
         } else if (rs.remaining > 0) {
-            await rs.decoder.flush();
+            try {
+                await rs.decoder.flush();
+            } catch (err) {
+                if (rs.decodeError) continue;
+                rs.decodeError = err instanceof Error ? err.message : String(err);
+                continue;
+            }
             await rs.convert;
+            if (rs.decodeError) continue;
             rs.finished = true;
         } else {
             rs.finished = true;
@@ -814,7 +886,7 @@ async function runWasb(m) {
     const packed = new Uint8Array(total);
     let off = 0;
     for (const p of parts) { packed.set(new Uint8Array(p.buffer, p.byteOffset, p.byteLength), off); off += p.byteLength; }
-    return { pixels: packed, inferenceMs: ms, gpuFailures, gpuLost };
+    return { pixels: packed, inferenceMs: ms, gpuFailures, gpuLost, decodeFailures, decodeInSoftware };
 }
 
 async function runPose(m) {
@@ -834,7 +906,7 @@ async function runPose(m) {
     const per = 6 * 56;
     const packed = new Float32Array(pts.length * per);
     pts.forEach((t, k) => { const r = results.get(t); if (r) packed.set(r.subarray(0, per), k * per); });
-    return { pixels: new Uint8Array(packed.buffer), inferenceMs: ms, gpuFailures, gpuLost };
+    return { pixels: new Uint8Array(packed.buffer), inferenceMs: ms, gpuFailures, gpuLost, decodeFailures, decodeInSoftware };
 }
 
 // Test hook: destroys the WebGPU device ORT uses, which reproduces a lost device on the next run.
@@ -846,6 +918,8 @@ async function loseGpuForTest() {
 
 const handlers = {
     loseGpuForTest: () => loseGpuForTest(),
+    failNextDecodeForTest: async () => { failNextDecodeForTest = true; return true; },
+    decodeStatus: async () => ({ decodeFailures, decodeInSoftware }),
     gpuStatus: async () => ({ gpuFailures, gpuLost }),
     open: (m) => openFile(m.file),
     beginRead: (m) => beginRead(m.start, m.end, m.targetFps, m.maxWidth, m.pixels),
