@@ -4,6 +4,7 @@
 @implements IDisposable
 @inject IMediaFileOpener Opener
 @inject Microsoft.JSInterop.IJSRuntime JS
+@inject NavigationManager Nav
 
 <section class="lab-import" aria-labelledby="import-title">
     <h2 id="import-title">Start from your video</h2>
@@ -41,6 +42,10 @@
     [Parameter] public EventCallback<VideoAnalysisResult> OnAnalysed { get; set; }
 
     private CancellationTokenSource? _cts;
+
+    // "?backend=wasm" forces the CPU models (debugging; the device check picks otherwise).
+    private string Backend => System.Text.RegularExpressions.Regex.Match(Nav.Uri, @"[?&]backend=(webgpu|wasm)\b") is { Success: true } m
+        ? m.Groups[1].Value : "webgpu";
     private CancellationTokenSource? _tick;
     private DateTime _startedUtc;
     private string? _engineNote;
@@ -64,7 +69,7 @@
         {
             var sw = Stopwatch.StartNew();
             await using var session = await Opener.OpenAsync("lab-video-file",
-                new MediaReadOptions(MaxPixelWidth: SignatureFrameWidth, FramesPerBatch: 16, FullRatePixels: false), ct);
+                new MediaReadOptions(MaxPixelWidth: SignatureFrameWidth, FramesPerBatch: 16, FullRatePixels: false, InferenceBackend: Backend), ct);
             if (!session.Info.Supported)
             {
                 _status = session.Info.Error ?? "This video cannot be read in this browser.";

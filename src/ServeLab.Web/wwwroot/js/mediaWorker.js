@@ -345,7 +345,11 @@ function wake(rs) {
 // Full-size frames: YUV to RGBA the way FFmpeg's '-pix_fmt rgba' does it (nearest chroma, matrix from the
 // stream's colour tags, 11-bit fixed point; within 1 level of FFmpeg 9 per channel), so the detectors see the
 // pixels the native runner sees. Downscaled frames go through the canvas.
+// Decoder output formats seen in this worker ('opaque' = not CPU-readable, drawn through a canvas).
+const frameFormats = new Set();
+
 function onFrame(rs, frame) {
+    frameFormats.add(frame.format ?? 'opaque');
     const t = frame.timestamp;
     if (!rs.wanted.has(t)) {
         frame.close();
@@ -914,11 +918,45 @@ async function runPose(m) {
 // differs from the CPU's, the whole analysis runs on the CPU, so one run never mixes engines by surprise.
 const SELF_TEST_MAX_DIFF = 0.05;
 
+const SELF_TEST_MAX_PIXEL_DIFF = 3;
+
 async function selfTest() {
     const t0 = performance.now();
     const pts = video.byPts.slice(0, Math.min(3, video.byPts.length)).map((i) => video.ptsUs[i]);
     const frames = [];
     await forEachFullFrame(pts, async (t, rgba, w, h) => { frames.push({ rgba, w, h }); });
+    const hardwareFormats = [...frameFormats];
+
+    // Decoder check: the same frames from the software decoder must match the hardware ones (mean absolute
+    // difference per channel). Phones often return opaque GPU frames whose canvas colour conversion differs.
+    let decodeDiff = null;
+    if (!decodeInSoftware && frames.length > 0) {
+        decodeInSoftware = true;
+        const soft = [];
+        try {
+            await forEachFullFrame(pts, async (t, rgba, w, h) => { soft.push({ rgba, w, h }); });
+            let sum = 0;
+            let n = 0;
+            for (let k = 0; k < Math.min(frames.length, soft.length); k++) {
+                const a = frames[k].rgba;
+                const b = soft[k].rgba;
+                if (a.length !== b.length) { sum = Infinity; n = 1; break; }
+                for (let i = 0; i < a.length; i += 4) {
+                    sum += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]);
+                    n += 3;
+                }
+            }
+            decodeDiff = n > 0 ? sum / n : null;
+            if (decodeDiff !== null && decodeDiff > SELF_TEST_MAX_PIXEL_DIFF) {
+                frames.length = 0;
+                frames.push(...soft); // keep software decoding for the run
+            } else {
+                decodeInSoftware = false;
+            }
+        } catch {
+            decodeInSoftware = false; // no software decoder: keep the hardware one
+        }
+    }
     while (frames.length < 3 && frames.length > 0) frames.push(frames[frames.length - 1]);
 
     let gpuDiff = null;
@@ -948,7 +986,10 @@ async function selfTest() {
             for (const k of [...models.keys()]) if (k.includes('|webgpu')) models.delete(k);
         }
     }
-    return { gpuLost, decodeInSoftware, gpuDiff, gpuError, frames: frames.length, ms: Math.round(performance.now() - t0) };
+    return {
+        gpuLost, decodeInSoftware, gpuDiff, gpuError, decodeDiff,
+        formats: hardwareFormats.join(','), frames: frames.length, ms: Math.round(performance.now() - t0)
+    };
 }
 
 // Test hook: destroys the WebGPU device ORT uses, which reproduces a lost device on the next run.

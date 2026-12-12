@@ -55,7 +55,8 @@ public interface IInferenceTiming
 }
 
 /// <summary>Result of the device check run before an analysis.</summary>
-public sealed record DeviceCheck(bool GpuLost, bool DecodeInSoftware, double? GpuDiff, string? GpuError, int Frames, int Ms);
+public sealed record DeviceCheck(
+    bool GpuLost, bool DecodeInSoftware, double? GpuDiff, string? GpuError, double? DecodeDiff, string? Formats, int Frames, int Ms);
 
 /// <summary>A browser media session can check the device (GPU and video decoder) before an analysis.</summary>
 public interface IDeviceCheck
