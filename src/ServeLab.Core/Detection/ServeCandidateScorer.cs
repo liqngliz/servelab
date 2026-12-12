@@ -429,14 +429,17 @@ public static class ServeCandidateScorer
         IReadOnlyList<AudioOnset> allAudioOnsets,
         double durationSeconds,
         bool hasOpponentOnCourt = true,
-        List<string>? finalizeTraces = null)
+        List<string>? finalizeTraces = null,
+        bool practiceSet = false)
     {
         if (confirmed.Count == 0)
             return [];
 
         // Even if MoveNet missed a tiny far-end opponent, confirmed high-confidence Far serves prove two-end play.
         var hasFarServes = confirmed.Count(c => c.ServerEnd == DetectedCourtEnd.Far && c.Confidence >= 0.72) >= 2;
-        var isMatchOrTwoPlayer = hasOpponentOnCourt || hasFarServes;
+        // A practice set (the Serve Lab upload) has no rallies: players on other courts and far-end look-alikes
+        // must not switch on the match rules that drop serves following each other within seconds.
+        var isMatchOrTwoPlayer = !practiceSet && (hasOpponentOnCourt || hasFarServes);
 
         // 1. Estimate per-video near-serve audio/video offset from clean near serves where visual contact is sharp.
         var nearDeltas = confirmed

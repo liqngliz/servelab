@@ -207,4 +207,20 @@ public sealed class ServeCandidateScorerTests
         kps[CocoKeypoint.RightAnkle] = new(x + 15, y + height * 0.48, 0.8);
         return new PersonPose(0.8, x - 50, y - height * 0.5, 100, height, kps);
     }
+
+    [Fact]
+    public void FinalizeServes_PracticeSet_KeepsServesSecondsApartDespiteOtherCourtsAndRallyHits()
+    {
+        // Two near serves 3.5 s apart, no edit cut, ball sounds in between (other courts): match mode reads the
+        // second as a rally shot; a practice set keeps both.
+        var first = new ConfirmedServeCandidate(7.2, 8.75, 10.2, DetectedCourtEnd.Near, 0.5, HasFollowingRally: true, 0.97, null, false, true);
+        var second = new ConfirmedServeCandidate(10.7, 12.27, 13.4, DetectedCourtEnd.Near, 0.5, HasFollowingRally: false, 0.90, null, false, true);
+        AudioOnset[] onsets = [new(8.75, 0.3, 8.0, 3.0), new(9.6, 0.2, 5.0, 3.0), new(10.9, 0.2, 5.0, 3.0), new(12.27, 0.3, 8.0, 3.0)];
+
+        var match = ServeCandidateScorer.FinalizeServes([first, second], [], onsets, 13.4, hasOpponentOnCourt: true);
+        var practice = ServeCandidateScorer.FinalizeServes([first, second], [], onsets, 13.4, hasOpponentOnCourt: true, practiceSet: true);
+
+        Assert.Single(match);
+        Assert.Equal(2, practice.Count);
+    }
 }

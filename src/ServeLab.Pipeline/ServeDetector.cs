@@ -28,7 +28,8 @@ public sealed class ServeDetector(
     IPoseDetector poseDetector,
     IBallDetector ballDetector,
     IReadOnlyList<NormalizedRect>? overlayMasks = null,
-    IProgress<AnalysisProgress>? progress = null) : IServeDetector
+    IProgress<AnalysisProgress>? progress = null,
+    bool practiceSet = false) : IServeDetector
 {
     private const int Pass1Fps = 5;
     private const int Pass1BatchSize = 8;
@@ -190,7 +191,7 @@ public sealed class ServeDetector(
         // 5. Session-level finalization: rally suppression, dedup, A/V offset refinement, 1st/2nd serve assignment.
         var finalizeTraces = new List<string>();
         var hasOpponent = ServeCandidateScorer.HasOpponentOnCourt(framePoses);
-        var finalized = ServeCandidateScorer.FinalizeServes(confirmed, cuts, audioOnsets, duration, hasOpponent, finalizeTraces);
+        var finalized = ServeCandidateScorer.FinalizeServes(confirmed, cuts, audioOnsets, duration, hasOpponent, finalizeTraces, practiceSet);
 
         var serves = finalized.Select(s => new DetectedServe(
             StartSeconds: s.StartSeconds,

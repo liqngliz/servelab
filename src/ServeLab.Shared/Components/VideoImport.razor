@@ -73,7 +73,7 @@
             var pose = session.CreatePoseDetector();
             var progress = new UiProgress(this);
             var pipeline = new ServeAnalysisPipeline(
-                new ServeDetector(pose, ball, progress: progress), session.CreateCourtDetector(), ball, pose, progress: progress);
+                new ServeDetector(pose, ball, progress: progress, practiceSet: true), session.CreateCourtDetector(), ball, pose, progress: progress);
 
             VideoAnalysisResult result;
             if (session.Info.DurationSeconds <= SingleServeMaxSeconds)
