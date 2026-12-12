@@ -951,6 +951,64 @@ async function thumbnails(times, width) {
     return pts.map((p) => images.get(p) ?? null);
 }
 
+// Cuts each serve window [start, end] (seconds on the analysis timeline) into its own MP4: the compressed video
+// samples from the keyframe before `start` to the last frame shown by `end`, copied without re-encoding.
+// Returns per window { bytes, offset } where source time = clip time + offset, or null when the codec has no
+// H.264/HEVC record to copy (the player then falls back to the whole file).
+async function clips(windows) {
+    const trak = mp4.getTrackById(video.track.id);
+    const entry = trak.mdia.minf.stbl.stsd.entries[0];
+    const record = entry.avcC ? 'avcDecoderConfigRecord' : entry.hvcC ? 'hevcDecoderConfigRecord' : null;
+    const n = video.samples.length;
+    const editUs = editOffsetUs(video.track.id);
+    const out = [];
+    for (const w of windows) {
+        const startUs = Math.round(w.start * 1e6);
+        const endUs = Math.round(w.end * 1e6);
+        let first = n;
+        let last = -1;
+        for (let i = 0; i < n; i++) {
+            const t = video.ptsUs[i];
+            if (t + 1 >= startUs && t <= endUs) {
+                if (i < first) first = i;
+                if (i > last) last = i;
+            }
+        }
+        if (!record || !video.description || last < first) {
+            out.push(null);
+            continue;
+        }
+        while (first > 0 && !video.samples[first].is_sync) first--;
+        const samples = video.samples;
+        const timescale = samples[first].timescale;
+        const dts0 = samples[first].dts;
+        const data = await readSampleData(samples, first, last);
+        const clip = createFile();
+        const id = clip.addTrack({
+            timescale,
+            width: video.track.track_width || video.track.video?.width,
+            height: video.track.track_height || video.track.video?.height,
+            type: entry.type,
+            [record]: video.description.slice().buffer,
+            duration: samples[last].dts + samples[last].duration - dts0,
+            media_duration: samples[last].dts + samples[last].duration - dts0
+        });
+        clip.getTrackById(id).tkhd.matrix = trak.tkhd.matrix;
+        for (let i = first; i <= last; i++) {
+            const smp = samples[i];
+            clip.addSample(id, data[i - first].slice(), {
+                duration: smp.duration,
+                dts: smp.dts - dts0,
+                cts: smp.cts - dts0,
+                is_sync: smp.is_sync
+            });
+        }
+        const buffer = clip.getBuffer();
+        out.push({ bytes: buffer.buffer ?? buffer, offset: (dts0 / timescale) + editUs / 1e6 });
+    }
+    return out;
+}
+
 // Device check before an analysis: decode the first frames (a hardware decode error switches this worker to
 // software decoding), then run the ball model once on the GPU and on the CPU. When the GPU throws or its heatmap
 // differs from the CPU's, the whole analysis runs on the CPU, so one run never mixes engines by surprise.
@@ -1041,6 +1099,7 @@ const handlers = {
     loseGpuForTest: () => loseGpuForTest(),
     selfTest: () => selfTest(),
     thumbnails: (m) => thumbnails(m.times, m.width),
+    clips: (m) => clips(m.windows),
     failNextDecodeForTest: async () => { failNextDecodeForTest = true; return true; },
     decodeStatus: async () => ({ decodeFailures, decodeInSoftware }),
     gpuStatus: async () => ({ gpuFailures, gpuLost }),

@@ -36,7 +36,7 @@
             }
         </div>
 
-        <div class="lab-player" hidden="@(_selected < 0)" data-testid="serve-player">
+        <div class="lab-player" hidden="@(_selected < 0)" data-testid="serve-player" data-clips="@_clipsReady">
             <div class="lab-player-frame" style="aspect-ratio: @AspectRatio">
                 <video @ref="_video" muted playsinline controls></video>
                 <canvas @ref="_canvas" aria-hidden="true"></canvas>
@@ -102,6 +102,7 @@
                     call = m.Result.ToString(),
                     detail = m.CallDetail,
                     close = m.IsCloseCall,
+                    cameraDisputed = m.CameraDisputed,
                     bounce = new[] { R2(m.BounceFromNetM), R2(m.BounceFromCentreM) },
                     height = R2(m.ContactHeightM),
                     spin = R1(m.TopspinRpm),
@@ -151,6 +152,11 @@
         }
     }
 
+    private int _clipsReady;
+
+    private static (double Start, double End) ClipWindow(ServeMeasurement m) =>
+        (Math.Max(0, m.Serve.ContactSeconds - LeadSeconds), m.Serve.ContactSeconds + TailSeconds);
+
     private string PlayerCaption => _selected >= 0 && Result is { } r
         ? $"Serve {_selected + 1} at {Clock(r.Measurements[_selected].Serve.ContactSeconds)}"
         : "";
@@ -161,6 +167,7 @@
             return;
         _shownFor = Result;
         _thumbs = [];
+        _clipsReady = 0;
         _selected = -1;
         _error = null;
         if (Result is not { Measurements.Count: > 0 } result)
@@ -173,6 +180,10 @@
             await _module.InvokeVoidAsync("stop");
             var times = result.Measurements.Select(m => m.Serve.ContactSeconds).ToArray();
             _thumbs = (await _module.InvokeAsync<string[]>("thumbnails", InputId, times, ThumbWidth)).ToList();
+            StateHasChanged();
+            // Cut each serve into its own clip once, so playback never seeks through the whole session file.
+            var windows = result.Measurements.Select(m => ClipWindow(m)).Select(w => new[] { w.Start, w.End }).ToArray();
+            _clipsReady = await _module.InvokeAsync<int>("prepareClips", InputId, windows);
         }
         catch (JSException ex)
         {
@@ -195,8 +206,7 @@
         if (_module is null || Result is null || _selected < 0)
             return;
         var m = Result.Measurements[_selected];
-        var start = Math.Max(0, m.Serve.ContactSeconds - LeadSeconds);
-        var end = m.Serve.ContactSeconds + TailSeconds;
+        var (start, end) = ClipWindow(m);
         try
         {
             await _module.InvokeVoidAsync("play", _video, _canvas, InputId, start, end, ToJs(m.Overlay, Result.Metadata));
@@ -237,6 +247,7 @@
 
     private static string CallText(ServeMeasurement m) => m switch
     {
+        { CameraDisputed: true } => "not measured (court unsure)",
         _ when !ServeSetSeeds.IsMeasured(m) => "not measured",
         { IsCloseCall: true } => "close",
         { IsNetFault: true } => "net",

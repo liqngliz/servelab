@@ -62,9 +62,21 @@ public sealed class ServeLabVideoE2ETests(ServeLabWebFixture fixture)
             // Decoded by the media worker (blob URL), and the image really loaded.
             await Assertions.Expect(thumb.Locator("img")).ToHaveAttributeAsync("src", new System.Text.RegularExpressions.Regex("^blob:"), new() { Timeout = 30_000 });
             await page.WaitForFunctionAsync("() => { const i = document.querySelector('.lab-thumb img'); return i && i.complete && i.naturalWidth > 100; }", null, new() { Timeout = 30_000 });
+            // Each serve is cut into its own clip before playback.
+            try
+            {
+                await Assertions.Expect(page.Locator("[data-testid='serve-player']")).ToHaveAttributeAsync("data-clips", "1", new() { Timeout = 30_000 });
+            }
+            catch (PlaywrightException)
+            {
+                var why = await page.EvaluateAsync<string?>("async () => (await import('./js/serveReview.js')).clipError()");
+                throw new Xunit.Sdk.XunitException($"No serve clip was cut: {why ?? "no error recorded"}");
+            }
             await thumb.ClickAsync();
             await Assertions.Expect(page.Locator("[data-testid='serve-player']")).ToBeVisibleAsync();
             await page.WaitForFunctionAsync("() => { const v = document.querySelector('.lab-player video'); return v && v.currentTime > 0.2; }", null, new() { Timeout = 30_000 });
+            var playing = await page.EvaluateAsync<string>("() => { const v = document.querySelector('.lab-player video'); return v.dataset.clip + '|' + v.src.slice(0, 5) + '|' + v.duration.toFixed(2); }");
+            Assert.StartsWith("serve|blob:", playing);
             var drawn = await page.EvaluateAsync<int>(@"() => {
                 const c = document.querySelector('.lab-player canvas');
                 const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;

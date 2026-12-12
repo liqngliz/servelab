@@ -135,6 +135,18 @@ export async function selfTest(sessionId) {
     return r;
 }
 
+// Serve clips cut from the picked file through a short-lived worker session: { url, offset } or null per window.
+export async function clipsFromFile(inputId, windows) {
+    const opened = await openFile(inputId);
+    if (!opened.sessionId) return windows.map(() => null);
+    try {
+        const cut = await call(sessions.get(opened.sessionId), 'clips', { windows });
+        return cut.map((c) => (c ? { url: URL.createObjectURL(new Blob([c.bytes], { type: 'video/mp4' })), offset: c.offset } : null));
+    } finally {
+        closeSession(opened.sessionId);
+    }
+}
+
 // Serve thumbnails from the picked file through a short-lived worker session: object URLs ('' when one failed).
 export async function thumbnailsFromFile(inputId, times, width) {
     const opened = await openFile(inputId);

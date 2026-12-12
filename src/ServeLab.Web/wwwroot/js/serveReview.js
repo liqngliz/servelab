@@ -88,19 +88,58 @@ async function thumbnailsFromVideo(inputId, times, width) {
 }
 
 let current = null;
+let clipSet = { inputId: null, file: null, clips: new Map() };
 
-/** Plays [start, end] of the picked file in `videoEl` and draws `overlay` on `canvasEl` in step with it. */
+const clipKey = (start, end) => `${start.toFixed(3)}|${end.toFixed(3)}`;
+
+/**
+ * Cuts every serve window [start, end] of the picked file into its own short MP4 (no re-encode) for playback.
+ * Returns how many clips were cut; a window without a clip plays from the whole file.
+ */
+export async function prepareClips(inputId, windows) {
+    const file = fileOf(inputId);
+    for (const c of clipSet.clips.values()) if (c) URL.revokeObjectURL(c.url);
+    clipSet = { inputId, file, clips: new Map() };
+    if (!file || windows.length === 0) return 0;
+    let cut = windows.map(() => null);
+    try {
+        const media = await import('./mediaInterop.js');
+        cut = await media.clipsFromFile(inputId, windows.map(([start, end]) => ({ start, end })));
+    } catch (err) {
+        // play from the whole file
+        clipSet.error = String(err?.message ?? err);
+    }
+    windows.forEach(([start, end], i) => clipSet.clips.set(clipKey(start, end), cut[i] ?? null));
+    return cut.filter(Boolean).length;
+}
+
+export function clipError() {
+    return clipSet.error ?? null;
+}
+
+function clipFor(inputId, file, start, end) {
+    if (clipSet.inputId !== inputId || clipSet.file !== file) return null;
+    return clipSet.clips.get(clipKey(start, end)) ?? null;
+}
+
+/**
+ * Plays [start, end] (seconds on the analysis timeline) in `videoEl` and draws `overlay` on `canvasEl` in step.
+ * Uses the serve's own cut clip when prepareClips made one, otherwise the whole file held to [start, end].
+ */
 export async function play(videoEl, canvasEl, inputId, start, end, overlay) {
     stop();
     const file = fileOf(inputId);
     if (!file) throw new Error('The video file is no longer selected.');
-    const url = urlFor(file);
+    const clip = clipFor(inputId, file, start, end);
+    const url = clip ? clip.url : urlFor(file);
+    const offset = clip ? clip.offset : 0;
     if (videoEl.dataset.src !== url) {
         const loaded = once(videoEl, 'loadeddata');
         videoEl.src = url;
         videoEl.dataset.src = url;
         await loaded;
     }
+    videoEl.dataset.clip = clip ? 'serve' : 'file';
 
     canvasEl.width = overlay.width;
     canvasEl.height = overlay.height;
@@ -108,12 +147,32 @@ export async function play(videoEl, canvasEl, inputId, start, end, overlay) {
     const state = { raf: 0, stopped: false };
     current = { videoEl, state };
 
-    await seek(videoEl, start);
+    // Clip time + offset = analysis time. Playback stays inside [start, end]: a clip starts at the keyframe
+    // before the serve, and the whole-file fallback holds the rest of the session.
+    const from = start - offset;
+    const to = end - offset;
+    const clamp = () => {
+        if (state.stopped) return;
+        const t = videoEl.currentTime;
+        if (t < from - 0.05 || t > to + 0.05) videoEl.currentTime = Math.max(0, from);
+    };
+    const restart = () => {
+        if (!state.stopped && videoEl.currentTime >= to - 0.05) videoEl.currentTime = Math.max(0, from);
+    };
+    videoEl.addEventListener('seeked', clamp);
+    videoEl.addEventListener('play', restart);
+    state.cleanup = () => {
+        videoEl.removeEventListener('seeked', clamp);
+        videoEl.removeEventListener('play', restart);
+    };
+
+    await seek(videoEl, from);
     const draw = () => {
         if (state.stopped) return;
         const t = videoEl.currentTime;
-        drawOverlay(ctx, overlay, t);
-        if (t >= end && !videoEl.paused) videoEl.pause();
+        if (t >= to && !videoEl.paused) videoEl.pause();
+        if (t >= from - 0.05 && t <= to + 0.05) drawOverlay(ctx, overlay, t + offset);
+        else ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
         state.raf = requestAnimationFrame(draw);
     };
     draw();
@@ -127,6 +186,7 @@ export async function play(videoEl, canvasEl, inputId, start, end, overlay) {
 export function stop() {
     if (!current) return;
     current.state.stopped = true;
+    current.state.cleanup?.();
     cancelAnimationFrame(current.state.raf);
     current.videoEl.pause();
     current = null;
