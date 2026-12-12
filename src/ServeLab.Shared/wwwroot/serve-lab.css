@@ -741,3 +741,20 @@
   height: auto;
   border-radius: 10px;
 }
+
+.lab-thumb-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.lab-thumb-cell.unused .lab-thumb {
+  opacity: 0.45;
+}
+
+.lab-thumb-use {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+}

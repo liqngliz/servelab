@@ -29,7 +29,7 @@
         </div>
     </div>
 
-    <VideoImport OnAnalysed="OnVideoAnalysedAsync" />
+    <VideoImport OnAnalysed="OnVideoAnalysedAsync" OnExcludedChanged="OnServesExcludedAsync" />
 
     @if (_seed is { } seed)
     {
@@ -749,8 +749,27 @@
             _sweep = ServeLabSolver.ComputeStandingBackSweep(_state, _sol.Window, _sol.Frame);
     }
 
+    private VideoAnalysisResult? _videoResult;
+
+    // Serve review ticks: rebuild the seed from the serves still ticked (automatic filters still apply).
+    private Task OnServesExcludedAsync(IReadOnlySet<int> excluded)
+    {
+        if (_videoResult is null)
+            return Task.CompletedTask;
+        _seeds = ServeSetSeeds.FromResult(_videoResult, excluded);
+        if (_seeds.Count == 0)
+        {
+            _seed = null;
+            Boot(_manualStateBeforeVideo ?? ServeLabState.Default);
+            return Task.CompletedTask;
+        }
+        SelectSeed(_seeds[0]);
+        return Task.CompletedTask;
+    }
+
     private Task OnVideoAnalysedAsync(VideoAnalysisResult result)
     {
+        _videoResult = result;
         _seeds = ServeSetSeeds.FromResult(result);
         if (_seeds.Count == 0)
             return Task.CompletedTask;

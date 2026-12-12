@@ -31,7 +31,7 @@
             <p class="lab-import-clock" data-testid="import-engine">@_engineNote</p>
         }
     }
-    <ServeReview Result="_result" InputId="lab-video-file" Device="_deviceCheck" />
+    <ServeReview Result="_result" InputId="lab-video-file" Device="_deviceCheck" OnExcludedChanged="OnExcludedChanged" />
 </section>
 
 @code {
@@ -40,6 +40,9 @@
     private const int SignatureFrameWidth = 640;
 
     [Parameter] public EventCallback<VideoAnalysisResult> OnAnalysed { get; set; }
+
+    /// <summary>Serves (indices into the result's measurements) the user unticked in the review.</summary>
+    [Parameter] public EventCallback<IReadOnlySet<int>> OnExcludedChanged { get; set; }
 
     private CancellationTokenSource? _cts;
 

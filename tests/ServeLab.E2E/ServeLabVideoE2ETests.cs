@@ -88,6 +88,14 @@ public sealed class ServeLabVideoE2ETests(ServeLabWebFixture fixture)
             }");
             Assert.True(drawn > 500, $"Expected court lines on the overlay canvas, got {drawn} drawn pixels.");
 
+            // Use in stats: unticking the only serve removes the seed; ticking it again restores the measured values.
+            await Assertions.Expect(page.Locator("[data-testid='serve-use-summary']")).ToContainTextAsync("Stats use 1 of 1 serves");
+            await page.Locator("[data-testid='serve-use']").UncheckAsync();
+            await Assertions.Expect(page.Locator("[data-testid='seed-panel']")).ToHaveCountAsync(0);
+            await Assertions.Expect(page.Locator("[data-testid='serve-use-summary']")).ToContainTextAsync("Stats use 0 of 1 serves (1 unticked by you)");
+            await page.Locator("[data-testid='serve-use']").CheckAsync();
+            await Assertions.Expect(page.Locator("#seed-speed")).ToContainTextAsync(expected);
+
             await page.Locator("[data-testid='btn-clear-seed']").ClickAsync();
             await Assertions.Expect(page.Locator("[data-testid='seed-panel']")).ToHaveCountAsync(0);
             await Assertions.Expect(page.Locator("#impact-speed")).ToHaveTextAsync(manualSpeed);

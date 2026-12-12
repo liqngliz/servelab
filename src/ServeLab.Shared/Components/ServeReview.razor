@@ -9,12 +9,16 @@
 {
     <section class="lab-review" aria-labelledby="review-title" data-testid="serve-review">
         <h3 id="review-title">Your serves in the video</h3>
-        <p class="lab-sub">Pick a serve to replay it with the court and ball the analysis found.</p>
+        <p class="lab-sub">Pick a serve to replay it with the court and ball the analysis found. Untick a serve to leave it out of your stats.</p>
+        <p class="lab-sub" data-testid="serve-use-summary">@UseSummary</p>
         <div class="lab-thumbs">
             @for (var i = 0; i < result.Measurements.Count; i++)
             {
                 var idx = i;
                 var m = result.Measurements[idx];
+                var measured = ServeSetSeeds.IsMeasured(m) && m.Serve.ServerEnd == CourtEnd.Near;
+                var used = measured && !_excluded.Contains(idx);
+                <div class="lab-thumb-cell @(used ? "" : "unused")">
                 <button class="lab-thumb" aria-pressed="@(idx == _selected ? "true" : "false")" @onclick="() => SelectAsync(idx)" data-testid="serve-thumb">
                     @if (idx < _thumbs.Count && !string.IsNullOrEmpty(_thumbs[idx]))
                     {
@@ -37,6 +41,11 @@
                         <span class="lab-call @CallClass(m)"> · @CallText(m)</span>
                     </span>
                 </button>
+                <label class="lab-thumb-use" title="@(measured ? "" : "Not measured: left out automatically")">
+                    <input type="checkbox" data-testid="serve-use" checked="@used" disabled="@(!measured)" @onchange="e => ToggleUseAsync(idx, e)" />
+                    @(measured ? "Use in stats" : "Left out")
+                </label>
+                </div>
             }
         </div>
 
@@ -82,6 +91,32 @@
     [Parameter, EditorRequired] public VideoAnalysisResult? Result { get; set; }
     [Parameter, EditorRequired] public string InputId { get; set; } = "";
     [Parameter] public DeviceCheck? Device { get; set; }
+
+    /// <summary>Indices into Result.Measurements the user unticked; raised on every change.</summary>
+    [Parameter] public EventCallback<IReadOnlySet<int>> OnExcludedChanged { get; set; }
+
+    private HashSet<int> _excluded = [];
+
+    private string UseSummary
+    {
+        get
+        {
+            if (Result is null) return "";
+            var measured = Result.Measurements.Select((m, i) => (m, i)).Where(x => ServeSetSeeds.IsMeasured(x.m) && x.m.Serve.ServerEnd == CourtEnd.Near).ToList();
+            var used = measured.Count(x => !_excluded.Contains(x.i));
+            var auto = Result.Measurements.Count - measured.Count;
+            return $"Stats use {used} of {Result.Measurements.Count} serves" +
+                   (auto > 0 ? $" ({auto} not measured, left out automatically" + (measured.Count - used > 0 ? $"; {measured.Count - used} unticked by you)." : ").") :
+                    measured.Count - used > 0 ? $" ({measured.Count - used} unticked by you)." : ".");
+        }
+    }
+
+    private async Task ToggleUseAsync(int index, ChangeEventArgs e)
+    {
+        if (e.Value is bool on && on) _excluded.Remove(index);
+        else _excluded.Add(index);
+        await OnExcludedChanged.InvokeAsync(new HashSet<int>(_excluded));
+    }
 
     private string? _copied;
     private string? _userAgent;
@@ -173,6 +208,7 @@
         if (ReferenceEquals(Result, _shownFor))
             return;
         _shownFor = Result;
+        _excluded = [];
         _thumbs = [];
         _clipsReady = 0;
         _selected = -1;
