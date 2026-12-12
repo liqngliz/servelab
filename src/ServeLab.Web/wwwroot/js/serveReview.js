@@ -119,10 +119,16 @@ function drawOverlay(ctx, o, t) {
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
 
-    // Detected court (lines and net).
+    // Detected court (lines and net), through the camera of the frame on screen when the analysis has one.
+    let lines = o.lines;
+    if (o.courtFrames && o.courtFrames.length > 0) {
+        let best = o.courtFrames[0];
+        for (const f of o.courtFrames) if (Math.abs(f.t - t) < Math.abs(best.t - t)) best = f;
+        lines = best.lines;
+    }
     ctx.strokeStyle = 'rgba(127, 227, 255, 0.85)';
     ctx.lineWidth = 2 * scale;
-    for (const line of o.lines) {
+    for (const line of lines) {
         ctx.beginPath();
         for (let i = 0; i < line.length; i += 2) {
             if (i === 0) ctx.moveTo(line[0], line[1]);
@@ -151,4 +157,8 @@ function drawOverlay(ctx, o, t) {
         ctx.arc(seen[i][1], seen[i][2], (latest ? 7 : 3.5) * scale, 0, Math.PI * 2);
         ctx.fill();
     }
+}
+
+export function userAgent() {
+    return navigator.userAgent;
 }

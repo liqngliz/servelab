@@ -146,7 +146,15 @@ public sealed record ServeOverlay(
     int ImageHeight,
     IReadOnlyList<OverlayLine> CourtLines,
     IReadOnlyList<OverlayPoint> Ball,
-    IReadOnlyList<OverlayPoint> FittedPath);
+    IReadOnlyList<OverlayPoint> FittedPath,
+    IReadOnlyList<OverlayCourtFrame>? CourtFrames = null,
+    OverlayCamera? Camera = null);
+
+/// <summary>Court lines through one frame's own camera (the camera can move or zoom during a serve).</summary>
+public sealed record OverlayCourtFrame(double T, IReadOnlyList<OverlayLine> Lines);
+
+/// <summary>Representative camera, for diagnostics: focal length (px) and position (m, court coordinates).</summary>
+public sealed record OverlayCamera(double FocalLengthPx, double X, double Y, double Z);
 
 public sealed record VideoAnalysisResult(
     VideoMetadata Metadata,

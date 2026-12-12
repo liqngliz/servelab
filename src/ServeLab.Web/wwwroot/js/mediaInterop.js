@@ -127,3 +127,10 @@ export function gpuStatus() {
 export async function failNextDecodeForTest() {
     return await Promise.all([...sessions.values()].map((s) => call(s, 'failNextDecodeForTest')));
 }
+
+// Device check before an analysis (see selfTest in the worker).
+export async function selfTest(sessionId) {
+    const r = await call(sessions.get(sessionId), 'selfTest');
+    lastGpu = { ...lastGpu, gpuLost: r.gpuLost, decodeInSoftware: r.decodeInSoftware };
+    return r;
+}

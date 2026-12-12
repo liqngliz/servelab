@@ -54,10 +54,22 @@ public interface IInferenceTiming
     double InferenceMs { get; }
 }
 
+/// <summary>Result of the device check run before an analysis.</summary>
+public sealed record DeviceCheck(bool GpuLost, bool DecodeInSoftware, double? GpuDiff, string? GpuError, int Frames, int Ms);
+
+/// <summary>A browser media session can check the device (GPU and video decoder) before an analysis.</summary>
+public interface IDeviceCheck
+{
+    Task<DeviceCheck> CheckDeviceAsync(CancellationToken cancellationToken = default);
+}
+
 internal sealed class BrowserMediaFileSession(
-    IJSObjectReference module, int sessionId, MediaFileInfo info, MediaReadOptions options) : IMediaFileSession, IInferenceTiming
+    IJSObjectReference module, int sessionId, MediaFileInfo info, MediaReadOptions options) : IMediaFileSession, IInferenceTiming, IDeviceCheck
 {
     public MediaFileInfo Info { get; } = info;
+
+    public async Task<DeviceCheck> CheckDeviceAsync(CancellationToken cancellationToken = default) =>
+        await module.InvokeAsync<DeviceCheck>("selfTest", cancellationToken, sessionId);
 
     public double InferenceMs { get; private set; }
 

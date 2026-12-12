@@ -52,6 +52,10 @@ public sealed class ServeLabVideoE2ETests(ServeLabWebFixture fixture)
             await Assertions.Expect(page.Locator("#seed-height")).ToContainTextAsync($"{height.ToString("F2", CultureInfo.InvariantCulture)} m");
             await Assertions.Expect(page.Locator("[data-testid='seed-summary']")).ToContainTextAsync("Median of 1 serve");
 
+            // Device check ran before the analysis and is in the diagnostics report.
+            await Assertions.Expect(page.Locator("[data-testid='diagnostics-text']")).ToContainTextAsync("\"GpuDiff\"");
+            await Assertions.Expect(page.Locator("[data-testid='diagnostics-text']")).ToContainTextAsync("\"calibrationPx\"");
+
             // Serve review: one thumbnail per analysed serve; clicking it plays the serve with the overlay.
             var thumb = page.Locator("[data-testid='serve-thumb']");
             await Assertions.Expect(thumb).ToHaveCountAsync(1);

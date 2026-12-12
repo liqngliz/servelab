@@ -909,6 +909,48 @@ async function runPose(m) {
     return { pixels: new Uint8Array(packed.buffer), inferenceMs: ms, gpuFailures, gpuLost, decodeFailures, decodeInSoftware };
 }
 
+// Device check before an analysis: decode the first frames (a hardware decode error switches this worker to
+// software decoding), then run the ball model once on the GPU and on the CPU. When the GPU throws or its heatmap
+// differs from the CPU's, the whole analysis runs on the CPU, so one run never mixes engines by surprise.
+const SELF_TEST_MAX_DIFF = 0.05;
+
+async function selfTest() {
+    const t0 = performance.now();
+    const pts = video.byPts.slice(0, Math.min(3, video.byPts.length)).map((i) => video.ptsUs[i]);
+    const frames = [];
+    await forEachFullFrame(pts, async (t, rgba, w, h) => { frames.push({ rgba, w, h }); });
+    while (frames.length < 3 && frames.length > 0) frames.push(frames[frames.length - 1]);
+
+    let gpuDiff = null;
+    let gpuError = null;
+    if (!gpuLost && frames.length === 3) {
+        const input = new Float32Array(9 * WASB_PLANE);
+        for (let k = 0; k < 3; k++) fillWasbFrame(frames[k].rgba, frames[k].w, frames[k].h, input, k * 3 * WASB_PLANE, [], null);
+        const run = async (backend) => {
+            const sess = await session('wasb_tennis.onnx', backend);
+            const out = await sess.run({ [sess.inputNames[0]]: new ort.Tensor('float32', input, [1, 9, WASB_H, WASB_W]) });
+            const tensor = out[sess.outputNames[0]];
+            const data = Float32Array.from(await tensor.getData());
+            tensor.dispose?.();
+            return data;
+        };
+        try {
+            if (typeof navigator === 'undefined' || !('gpu' in navigator)) throw new Error('WebGPU is not available.');
+            const gpu = await run('webgpu-nchw');
+            const cpu = await run('wasm');
+            let max = 0;
+            for (let i = 0; i < gpu.length; i++) max = Math.max(max, Math.abs(gpu[i] - cpu[i]));
+            gpuDiff = max;
+            if (!(max <= SELF_TEST_MAX_DIFF)) gpuLost = true;
+        } catch (err) {
+            gpuError = err instanceof Error ? err.message : String(err);
+            gpuLost = true;
+            for (const k of [...models.keys()]) if (k.includes('|webgpu')) models.delete(k);
+        }
+    }
+    return { gpuLost, decodeInSoftware, gpuDiff, gpuError, frames: frames.length, ms: Math.round(performance.now() - t0) };
+}
+
 // Test hook: destroys the WebGPU device ORT uses, which reproduces a lost device on the next run.
 async function loseGpuForTest() {
     const device = await ort.env?.webgpu?.device;
@@ -918,6 +960,7 @@ async function loseGpuForTest() {
 
 const handlers = {
     loseGpuForTest: () => loseGpuForTest(),
+    selfTest: () => selfTest(),
     failNextDecodeForTest: async () => { failNextDecodeForTest = true; return true; },
     decodeStatus: async () => ({ decodeFailures, decodeInSoftware }),
     gpuStatus: async () => ({ gpuFailures, gpuLost }),

@@ -1,5 +1,6 @@
 @using System.Diagnostics
 @using ServeLab.Core.Detection
+@using ServeLab.Shared.Media
 @implements IDisposable
 @inject IMediaFileOpener Opener
 @inject Microsoft.JSInterop.IJSRuntime JS
@@ -29,7 +30,7 @@
             <p class="lab-import-clock" data-testid="import-engine">@_engineNote</p>
         }
     }
-    <ServeReview Result="_result" InputId="lab-video-file" />
+    <ServeReview Result="_result" InputId="lab-video-file" Device="_deviceCheck" />
 </section>
 
 @code {
@@ -43,6 +44,7 @@
     private CancellationTokenSource? _tick;
     private DateTime _startedUtc;
     private string? _engineNote;
+    private DeviceCheck? _deviceCheck;
     private VideoAnalysisResult? _result;
     private double _fraction;
     private string _status = "Film 5 to 10 serves from behind the baseline you serve from, then pick the video.";
@@ -67,6 +69,15 @@
             {
                 _status = session.Info.Error ?? "This video cannot be read in this browser.";
                 return;
+            }
+
+            if (session is IDeviceCheck device)
+            {
+                _status = "Checking this device...";
+                StateHasChanged();
+                var check = await device.CheckDeviceAsync(ct);
+                _engineNote = EngineNote(check.GpuLost, check.DecodeInSoftware);
+                _deviceCheck = check;
             }
 
             var ball = session.CreateBallDetector(WasbBallCodec.DefaultScoreThreshold);
@@ -131,11 +142,7 @@
                     {
                         media ??= await JS.InvokeAsync<Microsoft.JSInterop.IJSObjectReference>("import", ct, new object[] { "./js/mediaInterop.js" });
                         var s = await media.InvokeAsync<EngineStatus>("gpuStatus", ct, Array.Empty<object>());
-                        var notes = new List<string>();
-                        if (s.GpuLost) notes.Add("the GPU stopped working, so the models run on the CPU");
-                        if (s.DecodeInSoftware) notes.Add("the video is decoded in software");
-                        var joined = string.Join(" and ", notes);
-                        _engineNote = notes.Count == 0 ? null : "Slower on this device: " + joined + ".";
+                        _engineNote = EngineNote(s.GpuLost, s.DecodeInSoftware);
                     }
                     catch (Microsoft.JSInterop.JSException)
                     {
@@ -166,6 +173,14 @@
     }
 
     private sealed record EngineStatus(bool GpuLost, bool DecodeInSoftware);
+
+    private static string? EngineNote(bool gpuLost, bool decodeInSoftware)
+    {
+        var notes = new List<string>();
+        if (gpuLost) notes.Add("the models run on the CPU (the GPU check failed)");
+        if (decodeInSoftware) notes.Add("the video is decoded in software");
+        return notes.Count == 0 ? null : "Slower on this device: " + string.Join(" and ", notes) + ".";
+    }
 
     private static string Format(TimeSpan t) =>
         t.TotalHours >= 1 ? $"{(int)t.TotalHours}:{t.Minutes:00}:{t.Seconds:00}" : $"{t.Minutes}:{t.Seconds:00}";

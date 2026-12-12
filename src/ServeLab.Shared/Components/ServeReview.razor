@@ -1,5 +1,7 @@
 @using System.Globalization
+@using System.Text.Json
 @using Microsoft.JSInterop
+@using ServeLab.Shared.Media
 @implements IAsyncDisposable
 @inject IJSRuntime JS
 
@@ -54,6 +56,17 @@
                 <p class="lab-speed-warning">@_error</p>
             }
         </div>
+
+        <details class="lab-diag" data-testid="diagnostics">
+            <summary>Diagnostics</summary>
+            <p class="lab-sub">Numbers from this analysis, for reporting a problem. Copying puts them on your clipboard; nothing is sent.</p>
+            <button class="lab-chip" @onclick="CopyDiagnosticsAsync" data-testid="btn-copy-diagnostics">Copy diagnostics</button>
+            @if (_copied is { } copied)
+            {
+                <small> @copied</small>
+            }
+            <pre data-testid="diagnostics-text">@DiagnosticsText</pre>
+        </details>
     </section>
 }
 
@@ -64,6 +77,60 @@
 
     [Parameter, EditorRequired] public VideoAnalysisResult? Result { get; set; }
     [Parameter, EditorRequired] public string InputId { get; set; } = "";
+    [Parameter] public DeviceCheck? Device { get; set; }
+
+    private string? _copied;
+    private string? _userAgent;
+
+    private string DiagnosticsText
+    {
+        get
+        {
+            if (Result is not { } r) return "";
+            var report = new
+            {
+                userAgent = _userAgent,
+                video = new { r.Metadata.Width, r.Metadata.Height, fps = Math.Round(r.Metadata.NominalFps, 2), duration = Math.Round(r.Metadata.DurationSeconds, 2), codec = r.Metadata.VideoCodec },
+                device = Device,
+                quality = r.Quality?.Score,
+                serves = r.Measurements.Select(m => new
+                {
+                    contact = Math.Round(m.Serve.ContactSeconds, 2),
+                    speed = R1(m.SpeedKmh),
+                    travelAvg = R1(m.FlightAverageSpeedKmh),
+                    end = R1(m.FlightEndSpeedKmh),
+                    call = m.Result.ToString(),
+                    detail = m.CallDetail,
+                    close = m.IsCloseCall,
+                    bounce = new[] { R2(m.BounceFromNetM), R2(m.BounceFromCentreM) },
+                    height = R2(m.ContactHeightM),
+                    spin = R1(m.TopspinRpm),
+                    calibrationPx = R2(m.CalibrationResidualPx),
+                    fitPx = R2(m.ReprojectionRmsPx),
+                    coverage = R2(m.TrackingCoverage),
+                    camera = m.Overlay?.Camera is { } c ? new[] { Math.Round(c.FocalLengthPx), Math.Round(c.X, 2), Math.Round(c.Y, 2), Math.Round(c.Z, 2) } : null,
+                    ballPoints = m.Overlay?.Ball.Count
+                })
+            };
+            return JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true });
+        }
+    }
+
+    private static double? R1(double? v) => v is { } x ? Math.Round(x, 1) : null;
+    private static double? R2(double? v) => v is { } x ? Math.Round(x, 2) : null;
+
+    private async Task CopyDiagnosticsAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", DiagnosticsText);
+            _copied = "Copied.";
+        }
+        catch (JSException)
+        {
+            _copied = "Could not copy: select the text below instead.";
+        }
+    }
 
     private VideoAnalysisResult? _shownFor;
     private List<string> _thumbs = [];
@@ -102,6 +169,7 @@
         try
         {
             _module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/serveReview.js");
+            _userAgent ??= await _module.InvokeAsync<string>("userAgent");
             await _module.InvokeVoidAsync("stop");
             var times = result.Measurements.Select(m => m.Serve.ContactSeconds).ToArray();
             _thumbs = (await _module.InvokeAsync<string[]>("thumbnails", InputId, times, ThumbWidth)).ToList();
@@ -153,7 +221,12 @@
         height = o?.ImageHeight ?? meta.Height,
         lines = o?.CourtLines.Select(l => l.Points.SelectMany(p => new[] { p.X, p.Y }).ToArray()).ToArray() ?? [],
         ball = o?.Ball.Select(p => new[] { p.T, p.X, p.Y }).ToArray() ?? [],
-        path = o?.FittedPath.Select(p => new[] { p.T, p.X, p.Y }).ToArray() ?? []
+        path = o?.FittedPath.Select(p => new[] { p.T, p.X, p.Y }).ToArray() ?? [],
+        courtFrames = o?.CourtFrames?.Select(f => new
+        {
+            t = f.T,
+            lines = f.Lines.Select(l => l.Points.SelectMany(p => new[] { p.X, p.Y }).ToArray()).ToArray()
+        }).ToArray() ?? []
     };
 
     private static string Clock(double seconds)
