@@ -107,6 +107,27 @@ public sealed class ServeSetSeedsTests
     }
 }
 
+public sealed class SeedSideTests
+{
+    private static ServeMeasurement Landed(double fromCentre) => new(
+        Serve: new DetectedServe(0, 1, 2, CourtEnd.Near, ServeNumber.First, 0.9),
+        SpeedKmh: 150, LaunchAngleDeg: -2, SpinRpm: 1000, ContactHeightM: 2.6,
+        BounceFromNetM: 5.0, BounceFromCentreM: fromCentre, Result: ServeResult.In,
+        TrackingCoverage: 0.9, CalibrationResidualPx: 1.0, TopspinRpm: 1000);
+
+    [Theory]
+    [InlineData(-3.6, ServeLab.Core.Physics.ServeSide.Deuce, ServeLab.Core.Physics.ServeTarget.Wide)]   // lands on the server's left, near the sideline
+    [InlineData(0.4, ServeLab.Core.Physics.ServeSide.Ad, ServeLab.Core.Physics.ServeTarget.T)]          // lands on the server's right, by the centre line
+    [InlineData(-2.0, ServeLab.Core.Physics.ServeSide.Deuce, ServeLab.Core.Physics.ServeTarget.Body)]
+    public void Seed_SetsSideAndAimFromLandings(double fromCentre, ServeLab.Core.Physics.ServeSide side, ServeLab.Core.Physics.ServeTarget target)
+    {
+        var seed = ServeSetSeeds.Seed("s", [Landed(fromCentre), Landed(fromCentre)])!;
+        var state = seed.ApplyTo(ServeLab.Core.Physics.ServeLabState.Default);
+        Assert.Equal(side, state.Side);
+        Assert.Equal(target, state.Target);
+    }
+}
+
 public sealed class SpinAxisTests
 {
     [Theory]

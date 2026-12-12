@@ -5,7 +5,8 @@ public readonly record struct FaultProbabilities(
     double PIn,
     double PLong,
     double PLowTail,
-    double PHighTail);
+    double PHighTail,
+    double PWide = 0.0);
 
 /// <summary>
 /// Gaussian launch-angle fault model (HANDOFF.md section 2 + slow-serve upper-net regime).

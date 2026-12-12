@@ -307,11 +307,15 @@
                 <div class="big">
                     <div class="k">Chance it lands in</div>
                     <div class="num" id="pIn">@Pct(_sol.Odds.PIn)</div>
-                    <div class="s" id="pSplit">net @Pct(_sol.Odds.PNet) · long @Pct(_sol.Odds.PLong) (±@F2(_state.AimScatterDeg)°)</div>
+                    <div class="s" id="pSplit">net @Pct(_sol.Odds.PNet) · long @Pct(_sol.Odds.PLong)@(_state.Side != ServeSide.Centre ? $" · wide {Pct(_sol.Odds.PWide)}" : "") (±@F2(_state.AimScatterDeg)°)</div>
                 </div>
                 <div>
                     <div class="k">Launch angle</div>
-                    <div class="num" id="rTh">@FormatAngle(_sol.AimDeg)</div>
+                    <div class="num" id="rTh">@FormatAngle(_state.Side != ServeSide.Centre && _sol.Landing is { } la ? la.ElevationDeg : _sol.AimDeg)</div>
+                    @if (_state.Side != ServeSide.Centre && _sol.Landing is { } lz)
+                    {
+                        <div class="s" id="rAz">@AzimuthText(lz.AzimuthDeg)</div>
+                    }
                     <div class="s" id="rClr">@(_sol.HitsNet ? "into the net" : $"clears net by {Math.Round(_sol.NetClearanceM * 100)} cm")</div>
                 </div>
                 <div>
@@ -351,6 +355,13 @@
                     <dd class="lab-speed-detail">Just before the bounce</dd>
                 </div>
             </dl>
+
+            <section class="lab-landing" aria-labelledby="landTitle">
+                <h2 id="landTitle">Where serves land</h2>
+                <p class="lab-sub">Seen from above, server on the left. The shaded area is where your aim scatter sends the ball: the darker part holds 39% of serves, the whole area 86%. Pink dots are serves measured in your video.</p>
+                @LandingView()
+                <p class="lab-sub" id="landCaption">@LandingCaption</p>
+            </section>
 
             <section class="lab-two">
                 <div>
@@ -504,6 +515,24 @@
             <fieldset>
                 <legend>Target</legend>
                 <div class="lab-ctl">
+                    <label>Serve from</label>
+                    <div class="lab-seg" id="side">
+                        <button class="lab-chip" data-v="centre" aria-pressed="@Pressed(_state.Side == ServeSide.Centre)" @onclick="() => SetSideAsync(ServeSide.Centre)">Centre, down the T</button>
+                        <button class="lab-chip" data-v="deuce" aria-pressed="@Pressed(_state.Side == ServeSide.Deuce)" @onclick="() => SetSideAsync(ServeSide.Deuce)">Deuce</button>
+                        <button class="lab-chip" data-v="ad" aria-pressed="@Pressed(_state.Side == ServeSide.Ad)" @onclick="() => SetSideAsync(ServeSide.Ad)">Ad</button>
+                    </div>
+                    @if (_state.Side != ServeSide.Centre)
+                    {
+                        <label>Aim at</label>
+                        <div class="lab-seg" id="aimAt">
+                            <button class="lab-chip" data-v="t" aria-pressed="@Pressed(_state.Target == ServeTarget.T)" @onclick="() => SetTargetAsync(ServeTarget.T)">T</button>
+                            <button class="lab-chip" data-v="body" aria-pressed="@Pressed(_state.Target == ServeTarget.Body)" @onclick="() => SetTargetAsync(ServeTarget.Body)">Body</button>
+                            <button class="lab-chip" data-v="wide" aria-pressed="@Pressed(_state.Target == ServeTarget.Wide)" @onclick="() => SetTargetAsync(ServeTarget.Wide)">Wide</button>
+                        </div>
+                        <small>Cross court into the diagonal box. The net is 0.914 m at the centre and 1.07 m at the posts, so wide serves cross a higher net.</small>
+                    }
+                </div>
+                <div class="lab-ctl">
                     <label for="depth">Lands inside the service line <output id="oDepth">@F2(_state.DepthInsideServiceLineM) m</output></label>
                     <input type="range" id="depth" min="0" max="6" step="0.05" value="@F(_state.DepthInsideServiceLineM)" @oninput="OnDepthInput" />
                     <div class="lab-row" style="margin:4px 0 0">
@@ -538,7 +567,7 @@
                     <small>Positive is topspin (brushing up), negative is backspin. Rec players: up to about 1800 rpm; tour kick serves: 3000 to 4300.</small>
                 </div>
                 <div class="lab-ctl">
-                    <label for="tilt">Spin axis <output id="oTilt">@TiltText(_state.SpinTiltDeg)</output></label>
+                    <label for="tilt">Spin axis <output id="oTilt">@TiltText(_state.SpinTiltDeg, _state.LeftHanded)</output></label>
                     <input type="range" id="tilt" min="-90" max="90" step="5" value="@F(_state.SpinTiltDeg)" @oninput="OnTiltInput" />
                     <small id="spinSplit">@SpinSplitText(_state.SpinRpm * Math.Cos(_state.SpinTiltDeg * Math.PI / 180), _state.SpinRpm * Math.Sin(_state.SpinTiltDeg * Math.PI / 180))@SideCurveText</small>
                     <small>0° is pure topspin, ±90° pure sidespin. Slice and kick serves mix both.</small>
@@ -547,6 +576,14 @@
 
             <fieldset>
                 <legend>You</legend>
+                <div class="lab-ctl">
+                    <label>Hitting hand</label>
+                    <div class="lab-seg" id="hand">
+                        <button class="lab-chip" data-v="right" aria-pressed="@Pressed(!_state.LeftHanded)" @onclick="() => SetHandAsync(false)">Right</button>
+                        <button class="lab-chip" data-v="left" aria-pressed="@Pressed(_state.LeftHanded)" @onclick="() => SetHandAsync(true)">Left</button>
+                    </div>
+                    <small>Only changes the slice and kick names on the spin axis: the physics is the same for both hands.</small>
+                </div>
                 <div class="lab-ctl">
                     <label for="H">Contact height <output id="oH">@F2(_state.ContactHeightM) m</output></label>
                     <input type="range" id="H" min="1.8" max="3.3" step="0.01" value="@F(_state.ContactHeightM)" @oninput="OnHeightInput" />
@@ -816,9 +853,93 @@
     private Task OnSpeedInput(ChangeEventArgs e) => UpdateStateAsync(_state with { SpeedKmh = ParseDouble(e, _state.SpeedKmh) }, recomputeSweep: true);
     private Task OnTiltInput(ChangeEventArgs e) => UpdateStateAsync(_state with { SpinTiltDeg = Math.Clamp(ParseDouble(e, _state.SpinTiltDeg), -90, 90) }, recomputeSweep: true);
 
-    private static string TiltText(double tiltDeg) => Math.Abs(tiltDeg) < 0.5
+    // Curving left (+tilt) is a right-hander's slice and a left-hander's kick; curving right the reverse.
+    private static string TiltText(double tiltDeg, bool leftHanded) => Math.Abs(tiltDeg) < 0.5
         ? "0° · topspin"
-        : $"{F0(Math.Abs(tiltDeg))}° {(tiltDeg > 0 ? "left" : "right")} · {(Math.Abs(tiltDeg) >= 60 ? "mostly sidespin" : Math.Abs(tiltDeg) > 30 ? "topspin and sidespin" : "mostly topspin")}";
+        : $"{F0(Math.Abs(tiltDeg))}° {(tiltDeg > 0 ? "left" : "right")} · {(Math.Abs(tiltDeg) >= 60 ? "mostly sidespin" : Math.Abs(tiltDeg) > 30 ? "topspin and sidespin" : "mostly topspin")} · {((tiltDeg > 0) != leftHanded ? "slice" : "kick")} side";
+
+    private static string Pressed(bool on) => on ? "true" : "false";
+
+    private Task SetSideAsync(ServeSide side) => UpdateStateAsync(_state with { Side = side }, recomputeSweep: true);
+
+    private Task SetTargetAsync(ServeTarget target) => UpdateStateAsync(_state with { Target = target }, recomputeSweep: true);
+
+    private Task SetHandAsync(bool left) => UpdateStateAsync(_state with { LeftHanded = left }, recomputeSweep: false);
+
+    private static string AzimuthText(double azimuthDeg) => Math.Abs(azimuthDeg) < 0.05
+        ? "aimed straight down court"
+        : $"aimed {F1(Math.Abs(azimuthDeg))}° {(azimuthDeg > 0 ? "left" : "right")} of straight";
+
+    private string LandingCaption => _sol.Landing is { } l
+        ? $"In {Pct(l.PIn)} · net {Pct(l.PNet)} · long {Pct(l.PLong)} · wide {Pct(l.PWide)} at ±{F2(_state.AimScatterDeg)}° up/down and left/right." +
+          (_state.Side == ServeSide.Centre ? " Centre serves: either box counts here; the chance above uses depth only." : "")
+        : "";
+
+    // Plan view of the whole court (x right = down court, y up = server's left), same scale both ways so the
+    // landing ellipses keep their shape.
+    private RenderFragment LandingView() => __builder =>
+    {
+        const double w = 880.0;
+        const double yHalf = 6.9;
+        var xa = Math.Min(-_state.BehindBaselineM, 0.0) - 1.0;
+        var xb = PhysicsConstants.XFarBaseline + 1.5;
+        var k = w / (xb - xa);
+        var h = Math.Round(2 * yHalf * k);
+        double Px(double x) => (x - xa) * k;
+        double Py(double y) => (yHalf - y) * k;
+        var dW = ServeLab.Core.Calibration.CourtGeometry.HalfDoublesWidth;
+        var sW = ServeLab.Core.Calibration.CourtGeometry.HalfSinglesWidth;
+        var l = _sol.Landing;
+        var zoneColor = l is null ? "#9aa" : l.PIn >= 0.8 ? "#3ddc84" : l.PIn >= 0.5 ? "#ffc857" : "#ff6b6b";
+        <svg id="landing" viewBox="@($"0 0 {F0(w)} {F0(h)}")" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Plan view of where serves land">
+            <rect x="0" y="0" width="@F(w)" height="@F(h)" fill="@SurfaceColors(_state.SurfaceKey).Outer" />
+            <rect x="@F(Px(0))" y="@F(Py(dW))" width="@F(Px(PhysicsConstants.XFarBaseline) - Px(0))" height="@F(Py(-dW) - Py(dW))" fill="@SurfaceColors(_state.SurfaceKey).Court" />
+            @if (l is not null)
+            {
+                <rect id="targetBox" x="@F(Px(PhysicsConstants.XNet))" y="@F(Py(l.BoxYMax))" width="@F(Px(PhysicsConstants.XServiceLine) - Px(PhysicsConstants.XNet))" height="@F(Py(l.BoxYMin) - Py(l.BoxYMax))" fill="#ffffff" fill-opacity="0.10" />
+            }
+            <g stroke="#ffffff" stroke-width="2" fill="none">
+                <rect x="@F(Px(0))" y="@F(Py(dW))" width="@F(Px(PhysicsConstants.XFarBaseline) - Px(0))" height="@F(Py(-dW) - Py(dW))" />
+                <line x1="@F(Px(0))" y1="@F(Py(sW))" x2="@F(Px(PhysicsConstants.XFarBaseline))" y2="@F(Py(sW))" />
+                <line x1="@F(Px(0))" y1="@F(Py(-sW))" x2="@F(Px(PhysicsConstants.XFarBaseline))" y2="@F(Py(-sW))" />
+                @foreach (var sx in new[] { PhysicsConstants.XFarBaseline - PhysicsConstants.XServiceLine, PhysicsConstants.XServiceLine })
+                {
+                    <line x1="@F(Px(sx))" y1="@F(Py(sW))" x2="@F(Px(sx))" y2="@F(Py(-sW))" />
+                }
+                <line x1="@F(Px(PhysicsConstants.XFarBaseline - PhysicsConstants.XServiceLine))" y1="@F(Py(0))" x2="@F(Px(PhysicsConstants.XServiceLine))" y2="@F(Py(0))" />
+                <line x1="@F(Px(0))" y1="@F(Py(0))" x2="@F(Px(0.3))" y2="@F(Py(0))" />
+            </g>
+            <line x1="@F(Px(PhysicsConstants.XNet))" y1="@F(Py(dW + 0.914))" x2="@F(Px(PhysicsConstants.XNet))" y2="@F(Py(-dW - 0.914))" stroke="#ff9a8a" stroke-width="3" />
+            @if (l is not null)
+            {
+                var (a2, b2, ang) = l.Ellipse(2.0);
+                var (a1, b1, _) = l.Ellipse(1.0);
+                var cx = Px(l.Mean.X);
+                var cy = Py(l.Mean.Y);
+                <g id="landZone" data-in="@F2(l.PIn)" transform="@($"rotate({F1(-ang)} {F1(cx)} {F1(cy)})")">
+                    <ellipse cx="@F(cx)" cy="@F(cy)" rx="@F(Math.Max(2, a2 * k))" ry="@F(Math.Max(2, b2 * k))" fill="@zoneColor" fill-opacity="0.28" stroke="@zoneColor" stroke-opacity="0.8" />
+                    <ellipse cx="@F(cx)" cy="@F(cy)" rx="@F(Math.Max(1, a1 * k))" ry="@F(Math.Max(1, b1 * k))" fill="@zoneColor" fill-opacity="0.5" />
+                </g>
+                @if (_sol.Main.Path is { Count: > 1 } path)
+                {
+                    var pts = string.Join(" ", path.Where(p => p.X <= (_sol.Main.XLand ?? double.MaxValue) + 0.01).Select(p => $"{F1(Px(p.X))},{F1(Py(p.Y))}"));
+                    <polyline id="landPath" points="@pts" fill="none" stroke="#d6f23a" stroke-width="2" stroke-dasharray="6 4" />
+                }
+                <circle cx="@F(Px(l.Contact.X))" cy="@F(Py(l.Contact.Y))" r="6" fill="#7fe3ff" />
+                <g stroke="#ffffff" stroke-width="2">
+                    <line x1="@F(Px(l.Target.X) - 6)" y1="@F(Py(l.Target.Y) - 6)" x2="@F(Px(l.Target.X) + 6)" y2="@F(Py(l.Target.Y) + 6)" />
+                    <line x1="@F(Px(l.Target.X) - 6)" y1="@F(Py(l.Target.Y) + 6)" x2="@F(Px(l.Target.X) + 6)" y2="@F(Py(l.Target.Y) - 6)" />
+                </g>
+            }
+            @if (_seed is { } sd)
+            {
+                @foreach (var m in sd.Serves.Where(m => !m.IsNetFault && m.BounceFromNetM.HasValue && m.BounceFromCentreM.HasValue))
+                {
+                    <circle class="landDot" cx="@F(Px(PhysicsConstants.XNet + m.BounceFromNetM!.Value))" cy="@F(Py(-m.BounceFromCentreM!.Value))" r="5" fill="#ff8fb1" stroke="#0b1a2b" stroke-width="1.5" />
+                }
+            }
+        </svg>
+    };
 
     private static string SpinSplitText(double topspinRpm, double sidespinRpm) =>
         $"{F0(topspinRpm)} topspin · {F0(Math.Abs(sidespinRpm))} sidespin{(Math.Abs(sidespinRpm) >= 50 ? (sidespinRpm > 0 ? " (curves left)" : " (curves right)") : "")}";

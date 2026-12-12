@@ -74,7 +74,23 @@ public sealed class ServeLabScatterZoneE2ETests(ServeLabWebFixture fixture)
             await Assertions.Expect(page.Locator("#oTilt")).ToContainTextAsync("60° left · mostly sidespin");
             await Assertions.Expect(page.Locator("#spinSplit")).ToContainTextAsync("900 topspin · 1559 sidespin (curves left)");
             await Assertions.Expect(page.Locator("#spinSplit")).ToContainTextAsync("left of a straight line");
+            await Assertions.Expect(page.Locator("#oTilt")).ToContainTextAsync("slice side");
+            await page.Locator("#hand [data-v='left']").ClickAsync();
+            await Assertions.Expect(page.Locator("#oTilt")).ToContainTextAsync("kick side");
+            await page.Locator("#hand [data-v='right']").ClickAsync();
             await page.Locator("#tilt").FillAsync("0");
+
+            // Cross court: deuce side aimed wide lands in the diagonal box on the server's left, with a wide fault share.
+            await Assertions.Expect(page.Locator("#landZone")).ToHaveCountAsync(1);
+            await page.Locator("#side [data-v='deuce']").ClickAsync();
+            await page.Locator("#aimAt [data-v='wide']").ClickAsync();
+            await Assertions.Expect(page.Locator("#rAz")).ToContainTextAsync("left of straight");
+            await Assertions.Expect(page.Locator("#pSplit")).ToContainTextAsync("wide");
+            await Assertions.Expect(page.Locator("#landCaption")).ToContainTextAsync("wide");
+            await page.Locator("#side [data-v='ad']").ClickAsync();
+            await Assertions.Expect(page.Locator("#rAz")).ToContainTextAsync("right of straight");
+            await page.Locator("#side [data-v='centre']").ClickAsync();
+            await Assertions.Expect(page.Locator("#rAz")).ToHaveCountAsync(0);
 
             Assert.Empty(pageErrors);
             Assert.Empty(consoleErrors);

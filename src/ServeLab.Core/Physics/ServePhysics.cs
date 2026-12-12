@@ -43,7 +43,8 @@ public sealed record SimulationResult(
     double? TReceiver,
     double? VReceiverMs,
     double? XSecondBounce,
-    IReadOnlyList<Vec3>? Path);
+    IReadOnlyList<Vec3>? Path,
+    double? YNet = null);
 
 public readonly record struct ServeWindowResult(
     double LowDeg,
@@ -186,7 +187,7 @@ public static class ServePhysics
         var vel = vel0;
         var omg = omega0;
 
-        double? zNet = null, tNet = null, vNet = null;
+        double? zNet = null, tNet = null, vNet = null, yNet = null;
         double? xLand = null, yLand = null, tLand = null, vLand = null, angleIn = null;
         double? vAfter = null, angleOut = null, rpmAfter = null;
         double? xPeak2 = null, zBaseline = null, zRec = null, tRec = null, vRec = null, xSecondBounce = null;
@@ -223,6 +224,7 @@ public static class ServePhysics
             {
                 var f = (xNet - pos.X) / (npos.X - pos.X);
                 zNet = pos.Z + f * (npos.Z - pos.Z);
+                yNet = pos.Y + f * (npos.Y - pos.Y);
                 tNet = t + f * dt;
                 vNet = (vel + f * (nvel - vel)).Length();
             }
@@ -333,7 +335,8 @@ public static class ServePhysics
             TReceiver: tRec,
             VReceiverMs: vRec,
             XSecondBounce: xSecondBounce,
-            Path: path);
+            Path: path,
+            YNet: yNet);
     }
 
     /// <summary>

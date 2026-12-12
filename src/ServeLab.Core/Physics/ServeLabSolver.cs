@@ -20,7 +20,10 @@ public sealed record ServeLabState(
     bool EnableDrag,
     bool EnableMagnus,
     bool ShowScatterZone = true,
-    double SpinTiltDeg = 0.0)
+    double SpinTiltDeg = 0.0,
+    ServeSide Side = ServeSide.Centre,
+    ServeTarget Target = ServeTarget.T,
+    bool LeftHanded = false)
 {
     public static readonly ServeLabState Default = new(
         ContactHeightM: 2.35,
@@ -54,7 +57,8 @@ public sealed record ServeLabSolution(
     IReadOnlyList<Vec3> DisplayPath,
     double? TravelSpeedKmh = null,
     double? BounceSpeedKmh = null,
-    ServeScatterZone? Zone = null);
+    ServeScatterZone? Zone = null,
+    ServeLandingZone? Landing = null);
 
 public static class ServeLabSolver
 {
@@ -117,7 +121,14 @@ public static class ServeLabSolver
             EnableMagnus: state.EnableMagnus,
             StopAtReceiver: false);
 
-        var main = ServePhysics.Simulate(pos0, ServePhysics.LaunchVelocity(speedMs, aimDeg), omega, mainOpts);
+        // Deuce/ad: aim in elevation and azimuth onto the target in the diagonal box; centre keeps the classic
+        // depth-only serve down the T.
+        var cross = state.Side != ServeSide.Centre;
+        var (landEl, landAz) = cross ? ServeLabLanding.SolveAim(state, aimDeg) : (aimDeg, 0.0);
+        var main = cross
+            ? ServePhysics.Simulate(ServeLabLanding.ContactPoint(state), ServePhysics.LaunchVelocity(speedMs, landEl, landAz), ServeLabLanding.SpinFor(state, landAz), mainOpts)
+            : ServePhysics.Simulate(pos0, ServePhysics.LaunchVelocity(speedMs, aimDeg), omega, mainOpts);
+        var landing = ServeLabLanding.Compute(state, landEl, landAz);
 
         var edgeOpts = mainOpts with { DoBounce = false, XReceiver = null };
         var lowEdge = window.IsFeasible
@@ -127,7 +138,9 @@ public static class ServeLabSolver
             ? ServePhysics.Simulate(pos0, ServePhysics.LaunchVelocity(speedMs, window.HighDeg), omega, edgeOpts)
             : null;
 
-        var odds = FaultModel.Compute(window, aimDeg, state.AimScatterDeg);
+        var odds = cross
+            ? new FaultProbabilities(landing.PNet, landing.PIn, landing.PLong, landing.PNet, landing.PLong + landing.PWide, landing.PWide)
+            : FaultModel.Compute(window, aimDeg, state.AimScatterDeg);
 
         SafeTargetResult? safe = null;
         if (window.IsFeasible)
@@ -142,9 +155,12 @@ public static class ServeLabSolver
             }
         }
 
-        var zNeed = PhysicsConstants.NetHeightCentre + PhysicsConstants.Radius;
+        // V-shaped net: the height where this serve crosses (0.914 m at the centre strap, 1.07 m at the posts).
+        var zNeed = (cross ? Calibration.CourtGeometry.NetHeightAtY(main.YNet ?? 0.0) : PhysicsConstants.NetHeightCentre) + PhysicsConstants.Radius;
         var hitsNet = !(main.ZNet.HasValue && main.ZNet.Value >= zNeed);
-        var canReach = main.XLand.HasValue && Math.Abs(main.XLand.Value - targetX) < 0.15;
+        var target = ServeLabLanding.TargetPoint(state);
+        var canReach = main.XLand.HasValue && Math.Abs(main.XLand.Value - targetX) < 0.15 &&
+                       (!cross || (main.YLand is { } yl && Math.Abs(yl - target.Y) < 0.15));
         var clearance = (main.ZNet ?? 0.0) - zNeed;
 
         var displayPath = BuildDisplayPath(main.Path, hitsNet, main.ZNet);
@@ -166,7 +182,8 @@ public static class ServeLabSolver
             DisplayPath: displayPath,
             TravelSpeedKmh: travelSpeedKmh,
             BounceSpeedKmh: bounceSpeedKmh,
-            Zone: state.ShowScatterZone ? ServeLabScatter.Compute(state, window, aimDeg) : null);
+            Zone: state.ShowScatterZone && !cross ? ServeLabScatter.Compute(state, window, aimDeg) : null,
+            Landing: landing);
     }
 
     private static double? ComputeTravelSpeedKmh(SimulationResult simulation, double dt)
