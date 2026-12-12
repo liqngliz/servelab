@@ -82,22 +82,21 @@ public static class ServeLabLanding
         var x = PhysicsConstants.XServiceLine - state.DepthInsideServiceLineM;
         if (state.Side == ServeSide.Centre)
             return new LandingPoint(x, 0.0);
-        var lateral = state.Target switch
-        {
-            ServeTarget.T => TargetInsetM,
-            ServeTarget.Body => CourtGeometry.HalfSinglesWidth / 2.0,
-            _ => CourtGeometry.HalfSinglesWidth - TargetInsetM
-        };
+        var lateral = Math.Clamp(state.AimFromCentreLineM, 0.0, CourtGeometry.HalfSinglesWidth);
         return new LandingPoint(x, BoxSign(state.Side) * lateral);
     }
 
-    /// <summary>Spin vector for a serve launched at <paramref name="azimuthDeg"/>: the state's (topspin, sidespin) axis turned with the serve direction.</summary>
-    public static Vec3 SpinFor(ServeLabState state, double azimuthDeg)
+    /// <summary>Aim distances from the centre line for the T, body and wide shortcuts.</summary>
+    public static double AimFromCentreLine(ServeTarget target) => target switch
     {
-        var w = ServePhysics.SpinVector(state.SpinRpm, state.SpinTiltDeg);
-        var a = azimuthDeg * PhysicsConstants.DegToRad;
-        return new Vec3(-w.Y * Math.Sin(a), w.Y * Math.Cos(a), w.Z);
-    }
+        ServeTarget.T => TargetInsetM,
+        ServeTarget.Body => CourtGeometry.HalfSinglesWidth / 2.0,
+        _ => CourtGeometry.HalfSinglesWidth - TargetInsetM
+    };
+
+    /// <summary>Spin vector for a serve launched at <paramref name="azimuthDeg"/>: the state's (topspin, sidespin) axis turned with the serve direction.</summary>
+    public static Vec3 SpinFor(ServeLabState state, double azimuthDeg) =>
+        new ServeFrame(0.0, azimuthDeg).Spin(state.SpinRpm, state.SpinTiltDeg);
 
     public static SimulationResult Fly(ServeLabState state, double elevationDeg, double azimuthDeg, SimulationOptions? options = null) =>
         ServePhysics.Simulate(

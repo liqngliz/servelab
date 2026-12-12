@@ -8,6 +8,35 @@ public enum UpperFaultKind
 
 public readonly record struct MaxRangeResult(double AngleDeg, double CarryXM);
 
+/// <summary>
+/// Direction of a serve for the elevation-only searches: contact point offset from the centre mark (y, m),
+/// launch azimuth (deg, + = server's left) with the spin axis turned to match, and whether the net check uses
+/// the height where the ball crosses (V-shaped net) instead of the centre strap. Default = classic serve from
+/// the centre mark straight down the T.
+/// </summary>
+public readonly record struct ServeFrame(double ContactY = 0.0, double AzimuthDeg = 0.0, bool VNet = false)
+{
+    public bool IsClassic => ContactY == 0.0 && AzimuthDeg == 0.0 && !VNet;
+
+    public Vec3 Contact(double behindM, double contactHeightM) => new(-behindM, ContactY, contactHeightM);
+
+    public Vec3 Launch(double speedMs, double elevationDeg) => ServePhysics.LaunchVelocity(speedMs, elevationDeg, AzimuthDeg);
+
+    /// <summary>(topspin, sidespin) axis turned with the serve direction, so topspin stays perpendicular to it.</summary>
+    public Vec3 Spin(double rpm, double tiltDeg)
+    {
+        var w = ServePhysics.SpinVector(rpm, tiltDeg);
+        if (AzimuthDeg == 0.0)
+            return w;
+        var a = AzimuthDeg * PhysicsConstants.DegToRad;
+        return new Vec3(-w.Y * Math.Sin(a), w.Y * Math.Cos(a), w.Z);
+    }
+
+    /// <summary>Net top plus one ball radius where this serve crosses.</summary>
+    public double NetNeed(SimulationResult sim, double classicNetHeightM = PhysicsConstants.NetHeightCentre) =>
+        (VNet ? Calibration.CourtGeometry.NetHeightAtY(sim.YNet ?? 0.0) : classicNetHeightM) + PhysicsConstants.Radius;
+}
+
 public readonly record struct SimulationOptions(
     double Dt = 1e-3,
     double TMax = 2.0,
@@ -353,10 +382,11 @@ public static class ServePhysics
         double tMax = 8.0,
         bool enableGravity = true,
         bool enableDrag = true,
-        bool enableMagnus = true)
+        bool enableMagnus = true,
+        ServeFrame frame = default)
     {
-        var pos0 = new Vec3(-behindM, 0.0, contactHeightM);
-        var omega = SpinVector(rpm, tiltDeg);
+        var pos0 = frame.Contact(behindM, contactHeightM);
+        var omega = frame.Spin(rpm, tiltDeg);
         var opts = new SimulationOptions(
             Dt: dt,
             TMax: tMax,
@@ -369,7 +399,7 @@ public static class ServePhysics
 
         double EvalCarry(double thetaDeg)
         {
-            var r = Simulate(pos0, LaunchVelocity(speedMs, thetaDeg), omega, opts);
+            var r = Simulate(pos0, frame.Launch(speedMs, thetaDeg), omega, opts);
             return r.XLand ?? 1e3;
         }
 
@@ -423,11 +453,11 @@ public static class ServePhysics
         MaxRangeResult? precomputedMaxRange = null,
         bool enableGravity = true,
         bool enableDrag = true,
-        bool enableMagnus = true)
+        bool enableMagnus = true,
+        ServeFrame frame = default)
     {
-        var pos0 = new Vec3(-behindM, 0.0, contactHeightM);
-        var omega = SpinVector(rpm, tiltDeg);
-        var zNeed = netHeightM + PhysicsConstants.Radius + netMarginM;
+        var pos0 = frame.Contact(behindM, contactHeightM);
+        var omega = frame.Spin(rpm, tiltDeg);
         var xLim = PhysicsConstants.XServiceLine - depthMarginM;
         var opts = new SimulationOptions(
             Dt: dt,
@@ -439,10 +469,14 @@ public static class ServePhysics
             EnableDrag: enableDrag,
             EnableMagnus: enableMagnus);
 
-        SimulationResult FlyAt(double thetaDeg) => Simulate(pos0, LaunchVelocity(speedMs, thetaDeg), omega, opts);
-        bool Clears(double thetaDeg) => (FlyAt(thetaDeg).ZNet ?? -1.0) >= zNeed;
+        SimulationResult FlyAt(double thetaDeg) => Simulate(pos0, frame.Launch(speedMs, thetaDeg), omega, opts);
+        bool Clears(double thetaDeg)
+        {
+            var r = FlyAt(thetaDeg);
+            return (r.ZNet ?? -1.0) >= frame.NetNeed(r, netHeightM) + netMarginM;
+        }
 
-        var mr = precomputedMaxRange ?? MaxRange(contactHeightM, speedMs, rpm, tiltDeg, behindM, dt, tMax, enableGravity, enableDrag, enableMagnus);
+        var mr = precomputedMaxRange ?? MaxRange(contactHeightM, speedMs, rpm, tiltDeg, behindM, dt, tMax, enableGravity, enableDrag, enableMagnus, frame);
         double a0 = -30.0, a1 = mr.AngleDeg;
         if (!Clears(a1))
             return new ServeWindowResult(a1, a1, UpperFaultKind.Long, mr.AngleDeg, mr.CarryXM);
@@ -503,14 +537,15 @@ public static class ServePhysics
         MaxRangeResult? precomputedMaxRange = null,
         bool enableGravity = true,
         bool enableDrag = true,
-        bool enableMagnus = true)
+        bool enableMagnus = true,
+        ServeFrame frame = default)
     {
-        var mr = precomputedMaxRange ?? MaxRange(contactHeightM, speedMs, rpm, tiltDeg, behindM, dt, tMax, enableGravity, enableDrag, enableMagnus);
+        var mr = precomputedMaxRange ?? MaxRange(contactHeightM, speedMs, rpm, tiltDeg, behindM, dt, tMax, enableGravity, enableDrag, enableMagnus, frame);
         if (targetXM >= mr.CarryXM)
             return mr.AngleDeg;
 
-        var pos0 = new Vec3(-behindM, 0.0, contactHeightM);
-        var omega = SpinVector(rpm, tiltDeg);
+        var pos0 = frame.Contact(behindM, contactHeightM);
+        var omega = frame.Spin(rpm, tiltDeg);
         var opts = new SimulationOptions(
             Dt: dt,
             TMax: tMax,
@@ -525,7 +560,7 @@ public static class ServePhysics
         for (var i = 0; i < iterations; i++)
         {
             var m = 0.5 * (a0 + a1);
-            var r = Simulate(pos0, LaunchVelocity(speedMs, m), omega, opts);
+            var r = Simulate(pos0, frame.Launch(speedMs, m), omega, opts);
             if (r.XLand.HasValue && r.XLand.Value < targetXM) a0 = m;
             else a1 = m;
         }

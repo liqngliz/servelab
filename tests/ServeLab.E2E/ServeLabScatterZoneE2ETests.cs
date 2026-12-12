@@ -87,6 +87,13 @@ public sealed class ServeLabScatterZoneE2ETests(ServeLabWebFixture fixture)
             await Assertions.Expect(page.Locator("#rAz")).ToContainTextAsync("left of straight");
             await Assertions.Expect(page.Locator("#pSplit")).ToContainTextAsync("wide");
             await Assertions.Expect(page.Locator("#landCaption")).ToContainTextAsync("wide");
+            await Assertions.Expect(page.Locator("#oAimSide")).ToHaveTextAsync("3.72 m");
+            // The side view follows the serve: scatter ribbons stay on, aim moves with the slider.
+            await Assertions.Expect(page.Locator("#zoneCaption")).ToHaveCountAsync(1);
+            var wideAz = await page.Locator("#rAz").TextContentAsync();
+            await page.Locator("#aimSide").FillAsync("2");
+            await Assertions.Expect(page.Locator("#oAimSide")).ToHaveTextAsync("2.00 m");
+            await Assertions.Expect(page.Locator("#rAz")).Not.ToHaveTextAsync(wideAz!);
             await page.Locator("#side [data-v='ad']").ClickAsync();
             await Assertions.Expect(page.Locator("#rAz")).ToContainTextAsync("right of straight");
             await page.Locator("#side [data-v='centre']").ClickAsync();

@@ -207,7 +207,7 @@
                         }
                     }
 
-                    <line x1="@F(Xc(PhysicsConstants.XNet))" x2="@F(Xc(PhysicsConstants.XNet))" y1="@F(gy)" y2="@F(Zc(PhysicsConstants.NetHeightCentre))" stroke="#e9eef4" stroke-width="3" />
+                    <line x1="@F(Xc(PhysicsConstants.XNet))" x2="@F(Xc(PhysicsConstants.XNet))" y1="@F(gy)" y2="@F(Zc(NetDrawHeightM))" stroke="#e9eef4" stroke-width="3" />
                     <line x1="@F(Xc(-_state.BehindBaselineM))" x2="@F(Xc(-_state.BehindBaselineM))" y1="@F(gy)" y2="@F(Zc(_state.ContactHeightM))" stroke="rgba(255,255,255,.35)" stroke-dasharray="3 4" />
                     <line x1="@F(Xc(rx))" x2="@F(Xc(rx))" y1="@F(gy)" y2="@F(Zc(2.2))" stroke="rgba(255,255,255,.35)" stroke-dasharray="3 4" />
 
@@ -231,7 +231,7 @@
 
                     @if (!_sol.HitsNet)
                     {
-                        @SvgText(Xc(PhysicsConstants.XNet) - 8, Zc(PhysicsConstants.NetHeightCentre) + 4, $"+{Math.Round(_sol.NetClearanceM * 100)} cm", "end", "#fff", 13)
+                        @SvgText(Xc(PhysicsConstants.XNet) - 8, Zc(NetDrawHeightM) + 4, $"+{Math.Round(_sol.NetClearanceM * 100)} cm", "end", "#fff", 13)
                         @if (_sol.Main.XLand.HasValue)
                         {
                             <circle cx="@F(Xc(_sol.Main.XLand.Value))" cy="@F(Zc(PhysicsConstants.Radius))" r="5" fill="none" stroke="var(--ball)" stroke-width="2" />
@@ -285,7 +285,7 @@
                     }
                     else
                     {
-                        @SvgText(Xc(PhysicsConstants.XNet) - 8, Zc(PhysicsConstants.NetHeightCentre) - 12, "net", "end", "#ff9a8a")
+                        @SvgText(Xc(PhysicsConstants.XNet) - 8, Zc(NetDrawHeightM) - 12, "net", "end", "#ff9a8a")
                     }
 
                     @SvgText(Xc(rx), Zc(2.2) - 8, "receiver")
@@ -523,11 +523,14 @@
                     </div>
                     @if (_state.Side != ServeSide.Centre)
                     {
-                        <label>Aim at</label>
+                        <label for="aimSide">Lands from the centre line <output id="oAimSide">@F2(_state.AimFromCentreLineM) m</output></label>
+                        <input type="range" id="aimSide" min="0" max="4.1" step="0.05" value="@F(_state.AimFromCentreLineM)" @oninput="OnAimSideInput" />
                         <div class="lab-seg" id="aimAt">
-                            <button class="lab-chip" data-v="t" aria-pressed="@Pressed(_state.Target == ServeTarget.T)" @onclick="() => SetTargetAsync(ServeTarget.T)">T</button>
-                            <button class="lab-chip" data-v="body" aria-pressed="@Pressed(_state.Target == ServeTarget.Body)" @onclick="() => SetTargetAsync(ServeTarget.Body)">Body</button>
-                            <button class="lab-chip" data-v="wide" aria-pressed="@Pressed(_state.Target == ServeTarget.Wide)" @onclick="() => SetTargetAsync(ServeTarget.Wide)">Wide</button>
+                            @foreach (var (t, name) in new[] { (ServeTarget.T, "T"), (ServeTarget.Body, "Body"), (ServeTarget.Wide, "Wide") })
+                            {
+                                var aimTo = t;
+                                <button class="lab-chip" data-v="@name.ToLowerInvariant()" aria-pressed="@Pressed(Math.Abs(_state.AimFromCentreLineM - ServeLabLanding.AimFromCentreLine(aimTo)) < 0.3)" @onclick="() => SetAimSideAsync(ServeLabLanding.AimFromCentreLine(aimTo))">@name</button>
+                            }
                         </div>
                         <small>Cross court into the diagonal box. The net is 0.914 m at the centre and 1.07 m at the posts, so wide serves cross a higher net.</small>
                     }
@@ -536,7 +539,7 @@
                     <label for="depth">Lands inside the service line <output id="oDepth">@F2(_state.DepthInsideServiceLineM) m</output></label>
                     <input type="range" id="depth" min="0" max="6" step="0.05" value="@F(_state.DepthInsideServiceLineM)" @oninput="OnDepthInput" />
                     <div class="lab-row" style="margin:4px 0 0">
-                        <small id="safeTxt">@(_sol.SafeTarget is not null ? $"Safest: {F2(_sol.SafeTarget.DepthInsideServiceLineM)} m inside, {Pct(_sol.SafeTarget.InRate)} in" : "No angle lands in")</small>
+                        <small id="safeTxt">@(_sol.SafeTarget is not null ? $"Safest: {F2(_sol.SafeTarget.DepthInsideServiceLineM)} m inside, {Pct(_sol.SafeTarget.InRate)} {(_state.Side != ServeSide.Centre ? "clear the net and land short of the line" : "in")}" : "No angle lands in")</small>
                         <button class="lab-btn ghost" id="safe" @onclick="ApplySafestTargetAsync">Safest target</button>
                     </div>
                 </div>
@@ -743,7 +746,7 @@
     {
         _sol = ServeLabSolver.Solve(_state);
         if (recomputeSweep)
-            _sweep = ServeLabSolver.ComputeStandingBackSweep(_state, _sol.Window);
+            _sweep = ServeLabSolver.ComputeStandingBackSweep(_state, _sol.Window, _sol.Frame);
     }
 
     private Task OnVideoAnalysedAsync(VideoAnalysisResult result)
@@ -834,7 +837,7 @@
         {
             return;
         }
-        _sweep = ServeLabSolver.ComputeStandingBackSweep(_state, _sol.Window);
+        _sweep = ServeLabSolver.ComputeStandingBackSweep(_state, _sol.Window, _sol.Frame);
         StateHasChanged();
     }
 
@@ -858,11 +861,19 @@
         ? "0° · topspin"
         : $"{F0(Math.Abs(tiltDeg))}° {(tiltDeg > 0 ? "left" : "right")} · {(Math.Abs(tiltDeg) >= 60 ? "mostly sidespin" : Math.Abs(tiltDeg) > 30 ? "topspin and sidespin" : "mostly topspin")} · {((tiltDeg > 0) != leftHanded ? "slice" : "kick")} side";
 
+    // Net height where the drawn serve crosses: the centre strap for classic serves, higher toward the posts
+    // for cross-court serves (V-shaped net).
+    private double NetDrawHeightM => _sol.Frame.VNet && _sol.Main.YNet is { } yNet
+        ? ServeLab.Core.Calibration.CourtGeometry.NetHeightAtY(yNet)
+        : PhysicsConstants.NetHeightCentre;
+
     private static string Pressed(bool on) => on ? "true" : "false";
 
     private Task SetSideAsync(ServeSide side) => UpdateStateAsync(_state with { Side = side }, recomputeSweep: true);
 
-    private Task SetTargetAsync(ServeTarget target) => UpdateStateAsync(_state with { Target = target }, recomputeSweep: true);
+    private Task SetAimSideAsync(double fromCentreM) => UpdateStateAsync(_state with { AimFromCentreLineM = Math.Clamp(fromCentreM, 0.0, 4.1) }, recomputeSweep: true);
+
+    private Task OnAimSideInput(ChangeEventArgs e) => SetAimSideAsync(ParseDouble(e, _state.AimFromCentreLineM));
 
     private Task SetHandAsync(bool left) => UpdateStateAsync(_state with { LeftHanded = left }, recomputeSweep: false);
 

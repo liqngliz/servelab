@@ -54,13 +54,11 @@ public sealed record ServeSetSeed(
         // deuce serves land on the server's left, ad serves on the right.
         var landedY = Serves.Where(m => !m.IsNetFault && m.BounceFromCentreM.HasValue).Select(m => -m.BounceFromCentreM!.Value).ToList();
         var seedSide = state.Side;
-        var target = state.Target;
+        var aimFromCentre = state.AimFromCentreLineM;
         if (landedY.Count > 0)
         {
             seedSide = landedY.Count(y => y >= 0) * 2 >= landedY.Count ? ServeSide.Deuce : ServeSide.Ad;
-            var lateral = ServeSetSeeds.Median(landedY.Select(Math.Abs))!.Value;
-            var half = ServeLab.Core.Calibration.CourtGeometry.HalfSinglesWidth;
-            target = lateral < half / 3.0 ? ServeTarget.T : lateral < half * 2.0 / 3.0 ? ServeTarget.Body : ServeTarget.Wide;
+            aimFromCentre = Math.Clamp(ServeSetSeeds.Median(landedY.Select(Math.Abs))!.Value, 0.0, ServeLab.Core.Calibration.CourtGeometry.HalfSinglesWidth);
         }
         var (spinRpm, tiltDeg) = TopspinRpm is { } top && double.IsFinite(top)
             ? SpinAxis(top, SidespinRpm is { } side && double.IsFinite(side) ? side : 0.0)
@@ -71,7 +69,7 @@ public sealed record ServeSetSeed(
             SpinRpm = Math.Clamp(spinRpm, -5000, 15000),
             SpinTiltDeg = Math.Clamp(tiltDeg, -90, 90),
             Side = seedSide,
-            Target = target,
+            AimFromCentreLineM = aimFromCentre,
             ContactHeightM = Fit(ContactHeightM, state.ContactHeightM, 1.8, 3.3),
             DepthInsideServiceLineM = Fit(DepthInsideServiceLineM, state.DepthInsideServiceLineM, 0, 6),
             AimScatterDeg = Fit(AimScatterDeg, state.AimScatterDeg, 0.25, 3)

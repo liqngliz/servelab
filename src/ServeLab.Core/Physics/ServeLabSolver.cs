@@ -22,7 +22,7 @@ public sealed record ServeLabState(
     bool ShowScatterZone = true,
     double SpinTiltDeg = 0.0,
     ServeSide Side = ServeSide.Centre,
-    ServeTarget Target = ServeTarget.T,
+    double AimFromCentreLineM = ServeLabLanding.TargetInsetM,
     bool LeftHanded = false)
 {
     public static readonly ServeLabState Default = new(
@@ -58,7 +58,8 @@ public sealed record ServeLabSolution(
     double? TravelSpeedKmh = null,
     double? BounceSpeedKmh = null,
     ServeScatterZone? Zone = null,
-    ServeLandingZone? Landing = null);
+    ServeLandingZone? Landing = null,
+    ServeFrame Frame = default);
 
 public static class ServeLabSolver
 {
@@ -75,10 +76,9 @@ public static class ServeLabSolver
         var surface = CourtSurface.FromKey(state.SurfaceKey);
         var speedMs = state.SpeedKmh / 3.6;
         var rx = PhysicsConstants.XFarBaseline + state.ReceiverBehindBaselineM;
-        var pos0 = new Vec3(-state.BehindBaselineM, 0.0, state.ContactHeightM);
-        var omega = ServePhysics.SpinVector(state.SpinRpm, state.SpinTiltDeg);
+        var targetX = PhysicsConstants.XServiceLine - state.DepthInsideServiceLineM;
 
-        var window = ServePhysics.ServeWindow(
+        ServeWindowResult Window(ServeFrame frame) => ServePhysics.ServeWindow(
             contactHeightM: state.ContactHeightM,
             speedMs: speedMs,
             rpm: state.SpinRpm,
@@ -89,11 +89,10 @@ public static class ServeLabSolver
             tMax: 8.0,
             enableGravity: state.EnableGravity,
             enableDrag: state.EnableDrag,
-            enableMagnus: state.EnableMagnus);
+            enableMagnus: state.EnableMagnus,
+            frame: frame);
 
-        var maxRange = new MaxRangeResult(window.MaxRangeAngleDeg, window.MaxCarryXM);
-        var targetX = PhysicsConstants.XServiceLine - state.DepthInsideServiceLineM;
-        var aimDeg = ServePhysics.AimForTargetX(
+        double AimForX(ServeWindowResult w, ServeFrame frame) => ServePhysics.AimForTargetX(
             contactHeightM: state.ContactHeightM,
             speedMs: speedMs,
             targetXM: targetX,
@@ -103,11 +102,29 @@ public static class ServeLabSolver
             iterations: 26,
             dt: 2e-3,
             tMax: 8.0,
-            precomputedMaxRange: maxRange,
+            precomputedMaxRange: new MaxRangeResult(w.MaxRangeAngleDeg, w.MaxCarryXM),
             enableGravity: state.EnableGravity,
             enableDrag: state.EnableDrag,
-            enableMagnus: state.EnableMagnus);
+            enableMagnus: state.EnableMagnus,
+            frame: frame);
 
+        // Classic: from the centre mark straight down the T, centre-strap net. Deuce/ad: the side view, window,
+        // odds and scatter all run along the serve's own direction (aim solved in elevation and azimuth onto the
+        // target, spin axis turned with it, V-shaped net at the crossing point).
+        var cross = state.Side != ServeSide.Centre;
+        var frame = default(ServeFrame);
+        var window = Window(frame);
+        var aimDeg = AimForX(window, frame);
+        if (cross)
+        {
+            var (el, az) = ServeLabLanding.SolveAim(state, aimDeg);
+            frame = new ServeFrame(ServeLabLanding.ContactPoint(state).Y, az, VNet: true);
+            window = Window(frame);
+            aimDeg = el;
+        }
+
+        var pos0 = frame.Contact(state.BehindBaselineM, state.ContactHeightM);
+        var omega = frame.Spin(state.SpinRpm, state.SpinTiltDeg);
         var mainOpts = new SimulationOptions(
             Dt: 1e-3,
             TMax: 8.0,
@@ -121,21 +138,15 @@ public static class ServeLabSolver
             EnableMagnus: state.EnableMagnus,
             StopAtReceiver: false);
 
-        // Deuce/ad: aim in elevation and azimuth onto the target in the diagonal box; centre keeps the classic
-        // depth-only serve down the T.
-        var cross = state.Side != ServeSide.Centre;
-        var (landEl, landAz) = cross ? ServeLabLanding.SolveAim(state, aimDeg) : (aimDeg, 0.0);
-        var main = cross
-            ? ServePhysics.Simulate(ServeLabLanding.ContactPoint(state), ServePhysics.LaunchVelocity(speedMs, landEl, landAz), ServeLabLanding.SpinFor(state, landAz), mainOpts)
-            : ServePhysics.Simulate(pos0, ServePhysics.LaunchVelocity(speedMs, aimDeg), omega, mainOpts);
-        var landing = ServeLabLanding.Compute(state, landEl, landAz);
+        var main = ServePhysics.Simulate(pos0, frame.Launch(speedMs, aimDeg), omega, mainOpts);
+        var landing = ServeLabLanding.Compute(state, aimDeg, frame.AzimuthDeg);
 
         var edgeOpts = mainOpts with { DoBounce = false, XReceiver = null };
         var lowEdge = window.IsFeasible
-            ? ServePhysics.Simulate(pos0, ServePhysics.LaunchVelocity(speedMs, window.LowDeg), omega, edgeOpts)
+            ? ServePhysics.Simulate(pos0, frame.Launch(speedMs, window.LowDeg), omega, edgeOpts)
             : null;
         var highEdge = window.IsFeasible
-            ? ServePhysics.Simulate(pos0, ServePhysics.LaunchVelocity(speedMs, window.HighDeg), omega, edgeOpts)
+            ? ServePhysics.Simulate(pos0, frame.Launch(speedMs, window.HighDeg), omega, edgeOpts)
             : null;
 
         var odds = cross
@@ -146,7 +157,7 @@ public static class ServeLabSolver
         if (window.IsFeasible)
         {
             var midOpts = mainOpts with { DoBounce = false, RecordPath = false, XReceiver = null };
-            var safeSim = ServePhysics.Simulate(pos0, ServePhysics.LaunchVelocity(speedMs, window.SafestAimDeg), omega, midOpts);
+            var safeSim = ServePhysics.Simulate(pos0, frame.Launch(speedMs, window.SafestAimDeg), omega, midOpts);
             if (safeSim.XLand.HasValue)
             {
                 safe = new SafeTargetResult(
@@ -155,8 +166,7 @@ public static class ServeLabSolver
             }
         }
 
-        // V-shaped net: the height where this serve crosses (0.914 m at the centre strap, 1.07 m at the posts).
-        var zNeed = (cross ? Calibration.CourtGeometry.NetHeightAtY(main.YNet ?? 0.0) : PhysicsConstants.NetHeightCentre) + PhysicsConstants.Radius;
+        var zNeed = frame.NetNeed(main);
         var hitsNet = !(main.ZNet.HasValue && main.ZNet.Value >= zNeed);
         var target = ServeLabLanding.TargetPoint(state);
         var canReach = main.XLand.HasValue && Math.Abs(main.XLand.Value - targetX) < 0.15 &&
@@ -182,8 +192,9 @@ public static class ServeLabSolver
             DisplayPath: displayPath,
             TravelSpeedKmh: travelSpeedKmh,
             BounceSpeedKmh: bounceSpeedKmh,
-            Zone: state.ShowScatterZone && !cross ? ServeLabScatter.Compute(state, window, aimDeg) : null,
-            Landing: landing);
+            Zone: state.ShowScatterZone ? ServeLabScatter.Compute(state, window, aimDeg, frame) : null,
+            Landing: landing,
+            Frame: frame);
     }
 
     private static double? ComputeTravelSpeedKmh(SimulationResult simulation, double dt)
@@ -223,12 +234,16 @@ public static class ServeLabSolver
         return updated;
     }
 
-    public static IReadOnlyList<StandingBackPoint> ComputeStandingBackSweep(ServeLabState state, ServeWindowResult? currentWindow = null)
+    /// <summary>
+    /// Best-aim chance in and receiver time for each contact spot behind the baseline, along the serve's
+    /// direction <paramref name="frame"/> (the current solution's frame; the azimuth is held as the server steps back).
+    /// </summary>
+    public static IReadOnlyList<StandingBackPoint> ComputeStandingBackSweep(ServeLabState state, ServeWindowResult? currentWindow = null, ServeFrame frame = default)
     {
         var surface = CourtSurface.FromKey(state.SurfaceKey);
         var speedMs = state.SpeedKmh / 3.6;
         var rx = PhysicsConstants.XFarBaseline + state.ReceiverBehindBaselineM;
-        var omega = ServePhysics.SpinVector(state.SpinRpm, state.SpinTiltDeg);
+        var omega = frame.Spin(state.SpinRpm, state.SpinTiltDeg);
 
         // Flight is translation-invariant in x: xLand(d, th) = xLand(0, th) - d, so thMax is identical for every behindM.
         MaxRangeResult mrAtBaseline;
@@ -248,7 +263,8 @@ public static class ServeLabSolver
                 tMax: 8.0,
                 enableGravity: state.EnableGravity,
                 enableDrag: state.EnableDrag,
-                enableMagnus: state.EnableMagnus);
+                enableMagnus: state.EnableMagnus,
+                frame: frame);
         }
 
         var points = new List<StandingBackPoint>(15);
@@ -269,14 +285,15 @@ public static class ServeLabSolver
                 precomputedMaxRange: shiftedMr,
                 enableGravity: state.EnableGravity,
                 enableDrag: state.EnableDrag,
-                enableMagnus: state.EnableMagnus);
+                enableMagnus: state.EnableMagnus,
+                frame: frame);
 
             double? tRec = null;
             if (w.IsFeasible)
             {
                 var sim = ServePhysics.Simulate(
-                    new Vec3(-d, 0.0, state.ContactHeightM),
-                    ServePhysics.LaunchVelocity(speedMs, w.SafestAimDeg),
+                    frame.Contact(d, state.ContactHeightM),
+                    frame.Launch(speedMs, w.SafestAimDeg),
                     omega,
                     new SimulationOptions(
                         Dt: 2e-3,

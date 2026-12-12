@@ -116,15 +116,15 @@ public sealed class SeedSideTests
         TrackingCoverage: 0.9, CalibrationResidualPx: 1.0, TopspinRpm: 1000);
 
     [Theory]
-    [InlineData(-3.6, ServeLab.Core.Physics.ServeSide.Deuce, ServeLab.Core.Physics.ServeTarget.Wide)]   // lands on the server's left, near the sideline
-    [InlineData(0.4, ServeLab.Core.Physics.ServeSide.Ad, ServeLab.Core.Physics.ServeTarget.T)]          // lands on the server's right, by the centre line
-    [InlineData(-2.0, ServeLab.Core.Physics.ServeSide.Deuce, ServeLab.Core.Physics.ServeTarget.Body)]
-    public void Seed_SetsSideAndAimFromLandings(double fromCentre, ServeLab.Core.Physics.ServeSide side, ServeLab.Core.Physics.ServeTarget target)
+    [InlineData(-3.6, ServeLab.Core.Physics.ServeSide.Deuce, 3.6)]   // lands on the server's left, near the sideline
+    [InlineData(0.4, ServeLab.Core.Physics.ServeSide.Ad, 0.4)]       // lands on the server's right, by the centre line
+    [InlineData(-2.0, ServeLab.Core.Physics.ServeSide.Deuce, 2.0)]
+    public void Seed_SetsSideAndAimFromLandings(double fromCentre, ServeLab.Core.Physics.ServeSide side, double aimFromCentre)
     {
         var seed = ServeSetSeeds.Seed("s", [Landed(fromCentre), Landed(fromCentre)])!;
         var state = seed.ApplyTo(ServeLab.Core.Physics.ServeLabState.Default);
         Assert.Equal(side, state.Side);
-        Assert.Equal(target, state.Target);
+        Assert.Equal(aimFromCentre, state.AimFromCentreLineM, 6);
     }
 }
 

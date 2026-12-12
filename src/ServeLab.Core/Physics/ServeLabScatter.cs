@@ -54,12 +54,12 @@ public static class ServeLabScatter
     /// <summary>Normal quantiles Phi^-1((k + 0.5) / N), k = 0..N-1.</summary>
     public static readonly IReadOnlyList<double> ZValues = BuildZValues(SampleCount);
 
-    public static ServeScatterZone Compute(ServeLabState state, ServeWindowResult window, double aimDeg)
+    public static ServeScatterZone Compute(ServeLabState state, ServeWindowResult window, double aimDeg, ServeFrame frame = default)
     {
         var surface = CourtSurface.FromKey(state.SurfaceKey);
         var speedMs = state.SpeedKmh / 3.6;
-        var pos0 = new Vec3(-state.BehindBaselineM, 0.0, state.ContactHeightM);
-        var omega = ServePhysics.SpinVector(state.SpinRpm, state.SpinTiltDeg);
+        var pos0 = frame.Contact(state.BehindBaselineM, state.ContactHeightM);
+        var omega = frame.Spin(state.SpinRpm, state.SpinTiltDeg);
         var opts = new SimulationOptions(
             Dt: Dt,
             TMax: 8.0,
@@ -73,14 +73,14 @@ public static class ServeLabScatter
             EnableMagnus: state.EnableMagnus,
             StopAtReceiver: true);
 
-        SimulationResult Fly(double angleDeg) => ServePhysics.Simulate(pos0, ServePhysics.LaunchVelocity(speedMs, angleDeg), omega, opts);
+        SimulationResult Fly(double angleDeg) => ServePhysics.Simulate(pos0, frame.Launch(speedMs, angleDeg), omega, opts);
 
         var samples = new List<ZoneSample>(SampleCount);
         foreach (var z in ZValues)
         {
             var angle = aimDeg + state.AimScatterDeg * z;
             var sim = Fly(angle);
-            var cls = Classify(sim);
+            var cls = Classify(sim, frame);
             samples.Add(new ZoneSample(angle, cls, Trim(Thin(sim.Path), sim, cls), sim));
         }
 
@@ -119,9 +119,9 @@ public static class ServeLabScatter
             MaxInPathZ: ins.Count == 0 ? 0.0 : ins.Max(s => s.Path.Count == 0 ? 0.0 : s.Path.Max(p => p.Z)));
     }
 
-    public static ZoneClass Classify(SimulationResult sim)
+    public static ZoneClass Classify(SimulationResult sim, ServeFrame frame = default)
     {
-        var zNeed = PhysicsConstants.NetHeightCentre + PhysicsConstants.Radius;
+        var zNeed = frame.NetNeed(sim);
         if (!(sim.ZNet is { } zNet && zNet >= zNeed))
             return ZoneClass.Net;
         return sim.XLand is { } x && x <= PhysicsConstants.XServiceLine ? ZoneClass.In : ZoneClass.Long;
