@@ -117,7 +117,7 @@ export async function loseGpuForTest() {
 }
 
 // WebGPU and video-decode recovery state reported by the last model run (kept after the session closes).
-let lastGpu = { gpuFailures: 0, gpuLost: false };
+let lastGpu = { gpuFailures: 0, gpuLost: false, decodeFailures: 0, decodeInSoftware: false };
 
 export function gpuStatus() {
     return lastGpu;

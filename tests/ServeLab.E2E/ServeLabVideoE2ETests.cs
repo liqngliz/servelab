@@ -37,6 +37,8 @@ public sealed class ServeLabVideoE2ETests(ServeLabWebFixture fixture)
             var manualSpeed = await page.Locator("#impact-speed").InnerTextAsync();
             await page.Locator("#lab-video-file").SetInputFilesAsync(clip);
             await page.Locator("[data-testid='btn-analyse']").ClickAsync();
+            // The elapsed clock runs while the analysis does.
+            await Assertions.Expect(page.Locator("[data-testid='import-clock']")).ToContainTextAsync("elapsed");
             await page.Locator("[data-testid='seed-panel']").WaitForAsync(Long);
 
             var expected = $"{speed.ToString("F1", CultureInfo.InvariantCulture)} km/h";

@@ -125,12 +125,18 @@ public sealed class ServeDetector(
         var confirmed = new List<ConfirmedServeCandidate>(candidates.Count);
         var traces = new List<string>(candidates.Count);
         var totalPass2Frames = 0;
+        // Progress inside this stage moves per 30-frame chunk: on a phone one span can take minutes.
+        var fps = meta.NominalFps > 0 ? meta.NominalFps : 30.0;
+        var expectedPass2Frames = Math.Max(1.0, spans.Sum(s => (s.End - s.Start) * fps / frameStride));
+        void ReportPass2(int spanIndex) => progress?.Report(new AnalysisProgress(
+            $"Checking serve candidates ({spanIndex + 1} of {spans.Count})",
+            Pass1Share + Pass2Share * Math.Min(1.0, totalPass2Frames / expectedPass2Frames)));
 
         for (var spanIndex = 0; spanIndex < spans.Count; spanIndex++)
         {
             var (spanStart, spanEnd, members) = spans[spanIndex];
             cancellationToken.ThrowIfCancellationRequested();
-            progress?.Report(new AnalysisProgress("Checking serve candidates", Pass1Share + Pass2Share * spanIndex / spans.Count));
+            ReportPass2(spanIndex);
 
             // Stream each span in small chunks of 30 frames to keep memory bounded on long spans.
             var spanBallPoints = new List<BallPoint>();
@@ -153,6 +159,7 @@ public sealed class ServeDetector(
                     {
                         await FlushBallChunkAsync(chunk, spanBallPoints, cancellationToken);
                         chunk.Clear();
+                        ReportPass2(spanIndex);
                     }
                 }
                 rawIdx++;

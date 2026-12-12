@@ -709,3 +709,10 @@
     margin-top: 6px;
     color: var(--mute);
 }
+
+.lab-import-clock {
+    margin: 2px 0 0;
+    font-size: 13px;
+    color: var(--mute);
+    font-variant-numeric: tabular-nums;
+}
