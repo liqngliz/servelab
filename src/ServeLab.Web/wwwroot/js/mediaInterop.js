@@ -134,3 +134,18 @@ export async function selfTest(sessionId) {
     lastGpu = { ...lastGpu, gpuLost: r.gpuLost, decodeInSoftware: r.decodeInSoftware };
     return r;
 }
+
+// Serve thumbnails from the picked file through a short-lived worker session: object URLs ('' when one failed).
+export async function thumbnailsFromFile(inputId, times, width) {
+    const opened = await openFile(inputId);
+    if (!opened.sessionId || !opened.info.supported) {
+        if (opened.sessionId) closeSession(opened.sessionId);
+        return times.map(() => '');
+    }
+    try {
+        const blobs = await call(sessions.get(opened.sessionId), 'thumbnails', { times, width });
+        return blobs.map((b) => (b ? URL.createObjectURL(b) : ''));
+    } finally {
+        closeSession(opened.sessionId);
+    }
+}

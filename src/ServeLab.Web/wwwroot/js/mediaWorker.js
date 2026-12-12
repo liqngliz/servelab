@@ -913,6 +913,44 @@ async function runPose(m) {
     return { pixels: new Uint8Array(packed.buffer), inferenceMs: ms, gpuFailures, gpuLost, decodeFailures, decodeInSoftware };
 }
 
+// Thumbnails: the frame nearest each time, downscaled to `width`, as JPEG blobs (null when a frame failed).
+// Uses the same decoder as the analysis, so it works where a hidden <video> element does not load frames.
+function nearestPts(tUs) {
+    const order = video.byPts;
+    let lo = 0;
+    let hi = order.length - 1;
+    while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (video.ptsUs[order[mid]] < tUs) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo > 0 && Math.abs(video.ptsUs[order[lo - 1]] - tUs) <= Math.abs(video.ptsUs[order[lo]] - tUs)) lo--;
+    return video.ptsUs[order[lo]];
+}
+
+async function thumbnails(times, width) {
+    if (video.byPts.length === 0) return times.map(() => null);
+    const pts = times.map((t) => nearestPts(Math.round(t * 1e6)));
+    const { readId } = createRead(indicesAt([...new Set(pts)]), width);
+    const rs = reads.get(readId);
+    const images = new Map();
+    try {
+        while (true) {
+            await pump(rs, 1);
+            if (rs.error) throw new Error(rs.error);
+            const f = rs.queue.shift();
+            if (!f) break;
+            const canvas = new OffscreenCanvas(f.w, f.h);
+            const data = new Uint8ClampedArray(f.pixels.buffer, f.pixels.byteOffset, f.pixels.length);
+            canvas.getContext('2d').putImageData(new ImageData(data, f.w, f.h), 0, 0);
+            images.set(Math.round(f.t * 1e6), await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.75 }));
+        }
+    } finally {
+        endRead(readId);
+    }
+    return pts.map((p) => images.get(p) ?? null);
+}
+
 // Device check before an analysis: decode the first frames (a hardware decode error switches this worker to
 // software decoding), then run the ball model once on the GPU and on the CPU. When the GPU throws or its heatmap
 // differs from the CPU's, the whole analysis runs on the CPU, so one run never mixes engines by surprise.
@@ -1002,6 +1040,7 @@ async function loseGpuForTest() {
 const handlers = {
     loseGpuForTest: () => loseGpuForTest(),
     selfTest: () => selfTest(),
+    thumbnails: (m) => thumbnails(m.times, m.width),
     failNextDecodeForTest: async () => { failNextDecodeForTest = true; return true; },
     decodeStatus: async () => ({ decodeFailures, decodeInSoftware }),
     gpuStatus: async () => ({ gpuFailures, gpuLost }),

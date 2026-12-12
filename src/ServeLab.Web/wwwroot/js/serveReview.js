@@ -36,8 +36,27 @@ async function seek(video, t) {
     await seeked;
 }
 
-/** One JPEG data URL per time, `width` pixels wide. */
+/** One image URL per time, `width` pixels wide: decoded in the media worker, then a <video> element for any gaps. */
 export async function thumbnails(inputId, times, width) {
+    let urls = times.map(() => '');
+    try {
+        const media = await import('./mediaInterop.js');
+        urls = await media.thumbnailsFromFile(inputId, times, width);
+    } catch {
+        // fall back to the <video> element below
+    }
+    const missing = times.map((t, i) => (urls[i] ? -1 : i)).filter((i) => i >= 0);
+    if (missing.length === 0) return urls;
+    try {
+        const fromVideo = await thumbnailsFromVideo(inputId, missing.map((i) => times[i]), width);
+        missing.forEach((i, k) => { urls[i] = fromVideo[k] ?? ''; });
+    } catch {
+        // leave the gaps empty
+    }
+    return urls;
+}
+
+async function thumbnailsFromVideo(inputId, times, width) {
     const file = fileOf(inputId);
     if (!file) return [];
     const video = document.createElement('video');

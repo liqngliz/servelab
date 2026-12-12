@@ -85,4 +85,24 @@ public sealed class ServeSetSeedsTests
         Assert.Equal(148.5, seed.ApplyTo(ServeLabState.Default, 0.90).SpeedKmh, 6);
         Assert.Equal(165.0, seed.ApplyTo(ServeLabState.Default).SpeedKmh, 6);
     }
+
+    [Fact]
+    public void FromResult_LeavesOutFitsAtTheSpeedBoundAndWithoutALanding()
+    {
+        var measurements = new[]
+        {
+            Serve(150, 1000, 2.6, 5.0),
+            Serve(160, 1000, 2.6, 5.0),
+            Serve(ServePhysicsFitter.MaxLaunchSpeedKmh, 0, 2.6, null) with { Result = ServeResult.Fault, CallDetail = "unknown" },
+            Serve(170, 1000, 2.6, null) with { Result = ServeResult.Fault, CallDetail = "unknown" },
+            Serve(ServePhysicsFitter.MaxLaunchSpeedKmh - 0.1, 1000, 2.6, 5.0)
+        };
+        var meta = new VideoMetadata("v", 1920, 1080, 30, 60, "h264", 0, 48000, 1, true);
+        var result = new VideoAnalysisResult(meta, measurements.Select(m => m.Serve).ToList(), measurements);
+
+        var seed = Assert.Single(ServeSetSeeds.FromResult(result));
+
+        Assert.Equal(2, seed.ServeCount);
+        Assert.Equal(155.0, seed.SpeedKmh, 6);
+    }
 }

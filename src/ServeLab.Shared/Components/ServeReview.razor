@@ -26,7 +26,7 @@
                     }
                     <span class="lab-thumb-cap">
                         <strong>@(idx + 1)</strong> · @Clock(m.Serve.ContactSeconds)
-                        @if (m.SpeedKmh is { } kmh)
+                        @if (m.SpeedKmh is { } kmh && ServeSetSeeds.IsMeasured(m))
                         {
                             <span> · @kmh.ToString("0", CultureInfo.InvariantCulture) km/h</span>
                         }
@@ -237,6 +237,7 @@
 
     private static string CallText(ServeMeasurement m) => m switch
     {
+        _ when !ServeSetSeeds.IsMeasured(m) => "not measured",
         { IsCloseCall: true } => "close",
         { IsNetFault: true } => "net",
         { Result: ServeResult.In } => "in",
@@ -246,6 +247,7 @@
 
     private static string CallClass(ServeMeasurement m) => m switch
     {
+        _ when !ServeSetSeeds.IsMeasured(m) => "none",
         { IsCloseCall: true } => "close",
         { Result: ServeResult.In } => "in",
         { Result: ServeResult.Fault } => "fault",

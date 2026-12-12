@@ -102,7 +102,7 @@
                 result = await pipeline.AnalyzeVideoAsync(session, session, ct);
             }
 
-            var measured = result.Measurements.Count(m => m.Serve.ServerEnd == CourtEnd.Near && m.SpeedKmh is > 0);
+            var measured = result.Measurements.Count(m => m.Serve.ServerEnd == CourtEnd.Near && ServeSetSeeds.IsMeasured(m));
             _status = measured switch
             {
                 0 when result.Measurements.FirstOrDefault()?.CallDetail is { Length: > 0 } detail => $"No serve measured: {detail}",

@@ -68,6 +68,9 @@ public sealed record ServeFitResult(
 public static class ServePhysicsFitter
 {
     private const int ParamCount = 10;
+
+    /// <summary>Upper bound of the fitted launch speed (72 m/s); a fit at this bound did not find the serve.</summary>
+    public const double MaxLaunchSpeedKmh = 72.0 * 3.6;
     private const double FitDt = 0.004;
     private const double FinalDt = 0.002;
     private const double DefaultReadoutSeconds = 0.012;

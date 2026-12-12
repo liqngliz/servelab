@@ -58,7 +58,7 @@ public static class ServeSetSeeds
     public static IReadOnlyList<ServeSetSeed> FromResult(VideoAnalysisResult result, IReadOnlySet<int>? removed = null)
     {
         var usable = result.Measurements
-            .Where((m, i) => removed?.Contains(i) != true && m.Serve.ServerEnd == CourtEnd.Near && m.SpeedKmh is > 0)
+            .Where((m, i) => removed?.Contains(i) != true && m.Serve.ServerEnd == CourtEnd.Near && IsMeasured(m))
             .ToList();
         var spinRough = result.Quality?.ShowSpinAsCategoryOnly == true;
         return Seed("Your serves", usable, spinRough) is { } seed ? [seed] : [];
@@ -102,6 +102,15 @@ public static class ServeSetSeeds
             FaultCount: kept.Count(m => !m.IsCloseCall && m.Result == ServeResult.Fault),
             CloseCount: kept.Count(m => m.IsCloseCall));
     }
+
+    /// <summary>
+    /// A serve counts when the fit gave a speed below its upper bound and a landing or net impact. A fit at the
+    /// bound or with no landing ("unknown") did not find the serve's flight.
+    /// </summary>
+    public static bool IsMeasured(ServeMeasurement m) =>
+        m.SpeedKmh is > 0 and var kmh && kmh < ServePhysicsFitter.MaxLaunchSpeedKmh - 0.5 &&
+        m.Result != ServeResult.Unknown &&
+        !string.Equals(m.CallDetail, "unknown", StringComparison.OrdinalIgnoreCase);
 
     public static double? Median(IEnumerable<double> values)
     {

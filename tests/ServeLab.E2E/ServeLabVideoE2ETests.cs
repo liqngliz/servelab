@@ -59,7 +59,9 @@ public sealed class ServeLabVideoE2ETests(ServeLabWebFixture fixture)
             // Serve review: one thumbnail per analysed serve; clicking it plays the serve with the overlay.
             var thumb = page.Locator("[data-testid='serve-thumb']");
             await Assertions.Expect(thumb).ToHaveCountAsync(1);
-            await Assertions.Expect(thumb.Locator("img")).ToHaveAttributeAsync("src", new System.Text.RegularExpressions.Regex("^data:image/jpeg"), new() { Timeout = 30_000 });
+            // Decoded by the media worker (blob URL), and the image really loaded.
+            await Assertions.Expect(thumb.Locator("img")).ToHaveAttributeAsync("src", new System.Text.RegularExpressions.Regex("^blob:"), new() { Timeout = 30_000 });
+            await page.WaitForFunctionAsync("() => { const i = document.querySelector('.lab-thumb img'); return i && i.complete && i.naturalWidth > 100; }", null, new() { Timeout = 30_000 });
             await thumb.ClickAsync();
             await Assertions.Expect(page.Locator("[data-testid='serve-player']")).ToBeVisibleAsync();
             await page.WaitForFunctionAsync("() => { const v = document.querySelector('.lab-player video'); return v && v.currentTime > 0.2; }", null, new() { Timeout = 30_000 });
