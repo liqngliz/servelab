@@ -59,7 +59,7 @@ public static class ServeLabScatter
         var surface = CourtSurface.FromKey(state.SurfaceKey);
         var speedMs = state.SpeedKmh / 3.6;
         var pos0 = new Vec3(-state.BehindBaselineM, 0.0, state.ContactHeightM);
-        var omega = ServePhysics.SpinVector(state.SpinRpm);
+        var omega = ServePhysics.SpinVector(state.SpinRpm, state.SpinTiltDeg);
         var opts = new SimulationOptions(
             Dt: Dt,
             TMax: 8.0,

@@ -65,7 +65,11 @@
                 </div>
                 <div>
                     <dt>Spin</dt>
-                    <dd id="seed-spin">@(seed.TopspinRpm is { } rpm ? $"{F0(rpm)} rpm" : "Not measured")</dd>
+                    <dd id="seed-spin">@(seed.TotalSpinRpm is { } rpm ? $"{F0(rpm)} rpm" : "Not measured")</dd>
+                    @if (seed.TopspinRpm is { } seedTop)
+                    {
+                        <dd class="lab-speed-detail" id="seed-spin-split">@SpinSplitText(seedTop, seed.SidespinRpm ?? 0)</dd>
+                    }
                     @if (seed.SpinRough)
                     {
                         <dd class="lab-speed-detail">Rough: video quality limits spin</dd>
@@ -533,6 +537,12 @@
                     }
                     <small>Positive is topspin (brushing up), negative is backspin. Rec players: up to about 1800 rpm; tour kick serves: 3000 to 4300.</small>
                 </div>
+                <div class="lab-ctl">
+                    <label for="tilt">Spin axis <output id="oTilt">@TiltText(_state.SpinTiltDeg)</output></label>
+                    <input type="range" id="tilt" min="-90" max="90" step="5" value="@F(_state.SpinTiltDeg)" @oninput="OnTiltInput" />
+                    <small id="spinSplit">@SpinSplitText(_state.SpinRpm * Math.Cos(_state.SpinTiltDeg * Math.PI / 180), _state.SpinRpm * Math.Sin(_state.SpinTiltDeg * Math.PI / 180))@SideCurveText</small>
+                    <small>0° is pure topspin, ±90° pure sidespin. Slice and kick serves mix both.</small>
+                </div>
             </fieldset>
 
             <fieldset>
@@ -642,7 +652,12 @@
         {
             SpeedKmh = FitControl(measurement.SpeedKmh * speedFraction, manual.SpeedKmh, MinLabSpeed, MaxLabSpeed),
             ContactHeightM = FitControl(measurement.ContactHeightM, manual.ContactHeightM, 1.8, 3.3),
-            SpinRpm = FitControl(measurement.TopspinRpm, manual.SpinRpm, MinExactSpin, MaxExactSpin),
+            SpinRpm = measurement.TopspinRpm is { } top && double.IsFinite(top)
+                ? Math.Clamp(ServeSetSeed.SpinAxis(top, measurement.SidespinRpm ?? 0).Rpm, MinExactSpin, MaxExactSpin)
+                : manual.SpinRpm,
+            SpinTiltDeg = measurement.TopspinRpm is { } top2 && double.IsFinite(top2)
+                ? Math.Clamp(ServeSetSeed.SpinAxis(top2, measurement.SidespinRpm ?? 0).TiltDeg, -90, 90)
+                : manual.SpinTiltDeg,
             DepthInsideServiceLineM = FitControl(depth, manual.DepthInsideServiceLineM, 0, 6)
         };
     }
@@ -799,6 +814,19 @@
     private Task OnDepthInput(ChangeEventArgs e) => UpdateStateAsync(_state with { DepthInsideServiceLineM = ParseDouble(e, _state.DepthInsideServiceLineM) }, recomputeSweep: false);
     private Task OnScatterInput(ChangeEventArgs e) => UpdateStateAsync(_state with { AimScatterDeg = ParseDouble(e, _state.AimScatterDeg) }, recomputeSweep: true);
     private Task OnSpeedInput(ChangeEventArgs e) => UpdateStateAsync(_state with { SpeedKmh = ParseDouble(e, _state.SpeedKmh) }, recomputeSweep: true);
+    private Task OnTiltInput(ChangeEventArgs e) => UpdateStateAsync(_state with { SpinTiltDeg = Math.Clamp(ParseDouble(e, _state.SpinTiltDeg), -90, 90) }, recomputeSweep: true);
+
+    private static string TiltText(double tiltDeg) => Math.Abs(tiltDeg) < 0.5
+        ? "0° · topspin"
+        : $"{F0(Math.Abs(tiltDeg))}° {(tiltDeg > 0 ? "left" : "right")} · {(Math.Abs(tiltDeg) >= 60 ? "mostly sidespin" : Math.Abs(tiltDeg) > 30 ? "topspin and sidespin" : "mostly topspin")}";
+
+    private static string SpinSplitText(double topspinRpm, double sidespinRpm) =>
+        $"{F0(topspinRpm)} topspin · {F0(Math.Abs(sidespinRpm))} sidespin{(Math.Abs(sidespinRpm) >= 50 ? (sidespinRpm > 0 ? " (curves left)" : " (curves right)") : "")}";
+
+    private string SideCurveText => !_sol.HitsNet && _sol.Main.YLand is { } y && Math.Abs(y) >= 0.05
+        ? $" · lands {F2(Math.Abs(y))} m {(y > 0 ? "left" : "right")} of a straight line"
+        : "";
+
     private Task OnSpinInput(ChangeEventArgs e) => UpdateStateAsync(_state with { SpinRpm = ParseDouble(e, _state.SpinRpm) }, recomputeSweep: true);
     private Task OnHeightInput(ChangeEventArgs e) => UpdateStateAsync(_state with { ContactHeightM = ParseDouble(e, _state.ContactHeightM) }, recomputeSweep: true);
     private Task OnBackInput(ChangeEventArgs e) => UpdateStateAsync(_state with { BehindBaselineM = ParseDouble(e, _state.BehindBaselineM) }, recomputeSweep: true);
@@ -854,7 +882,8 @@
         var ok = !_sol.HitsNet;
         var m = _sol.Main;
         var backSuffix = Math.Abs(_state.BehindBaselineM) > 1e-6 ? $", {F1(_state.BehindBaselineM)} m back" : "";
-        var name = customName ?? $"{F0(_state.SpeedKmh)} km/h, {F0(_state.SpinRpm)} rpm{backSuffix}";
+        var tiltSuffix = Math.Abs(_state.SpinTiltDeg) >= 0.5 ? $" at {F0(_state.SpinTiltDeg)}°" : "";
+        var name = customName ?? $"{F0(_state.SpeedKmh)} km/h, {F0(_state.SpinRpm)} rpm{tiltSuffix}{backSuffix}";
 
         _pins.Add(new PinnedServe(
             Name: name,

@@ -49,6 +49,8 @@ public sealed class ServeLabVideoE2ETests(ServeLabWebFixture fixture)
                 "el => { el.value = '90'; el.dispatchEvent(new Event('input', { bubbles: true })); }");
             await Assertions.Expect(page.Locator("#impact-speed")).ToContainTextAsync($"{(speed * 0.90).ToString("F1", CultureInfo.InvariantCulture)} km/h");
             await Assertions.Expect(page.Locator("#seed-travel-speed")).ToContainTextAsync("km/h");
+            await Assertions.Expect(page.Locator("#seed-spin")).ToContainTextAsync("rpm");
+            await Assertions.Expect(page.Locator("#seed-spin-split")).ToContainTextAsync("topspin ·");
             await Assertions.Expect(page.Locator("#seed-height")).ToContainTextAsync($"{height.ToString("F2", CultureInfo.InvariantCulture)} m");
             await Assertions.Expect(page.Locator("[data-testid='seed-summary']")).ToContainTextAsync("Median of 1 serve");
 

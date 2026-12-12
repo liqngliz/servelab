@@ -68,6 +68,14 @@ public sealed class ServeLabScatterZoneE2ETests(ServeLabWebFixture fixture)
             await Assertions.Expect(page.Locator("#rpmExact")).ToHaveValueAsync("1800");
             await Assertions.Expect(page.Locator("#spinNote")).ToHaveCountAsync(0);
 
+            // Spin axis: pure topspin at 0°, sidespin tilts the axis and curves the serve sideways.
+            await Assertions.Expect(page.Locator("#spinSplit")).ToContainTextAsync("1800 topspin · 0 sidespin");
+            await page.Locator("#tilt").FillAsync("60");
+            await Assertions.Expect(page.Locator("#oTilt")).ToContainTextAsync("60° left · mostly sidespin");
+            await Assertions.Expect(page.Locator("#spinSplit")).ToContainTextAsync("900 topspin · 1559 sidespin (curves left)");
+            await Assertions.Expect(page.Locator("#spinSplit")).ToContainTextAsync("left of a straight line");
+            await page.Locator("#tilt").FillAsync("0");
+
             Assert.Empty(pageErrors);
             Assert.Empty(consoleErrors);
         }

@@ -56,3 +56,18 @@ public sealed class ServeLabSolverTests
             $"Expected standing 3 m back ({at3mBack.BestInRate:P1}) not to beat baseline ({atBaseline.BestInRate:P1}).");
     }
 }
+
+public sealed class ServeLabSpinAxisTests
+{
+    [Fact]
+    public void SidespinTilt_CurvesTheServeSideways()
+    {
+        var state = ServeLab.Core.Physics.ServeLabState.Default with { SpeedKmh = 160, SpinRpm = 3000 };
+        var straight = ServeLab.Core.Physics.ServeLabSolver.Solve(state);
+        var left = ServeLab.Core.Physics.ServeLabSolver.Solve(state with { SpinTiltDeg = 60 });
+        var right = ServeLab.Core.Physics.ServeLabSolver.Solve(state with { SpinTiltDeg = -60 });
+        Assert.InRange(Math.Abs(straight.Main.YLand ?? 0), 0, 0.01);
+        Assert.True(left.Main.YLand > 0.3, $"left YLand={left.Main.YLand}");
+        Assert.True(right.Main.YLand < -0.3, $"right YLand={right.Main.YLand}");
+    }
+}

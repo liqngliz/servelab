@@ -29,6 +29,10 @@
                         @if (m.SpeedKmh is { } kmh && ServeSetSeeds.IsMeasured(m))
                         {
                             <span> · @kmh.ToString("0", CultureInfo.InvariantCulture) km/h</span>
+                            @if (m.TopspinRpm is { } top)
+                            {
+                                <span class="lab-thumb-spin" title="@($"{top:0} topspin, {Math.Abs(m.SidespinRpm ?? 0):0} sidespin")"> · @double.Hypot(top, m.SidespinRpm ?? 0).ToString("0", CultureInfo.InvariantCulture) rpm</span>
+                            }
                         }
                         <span class="lab-call @CallClass(m)"> · @CallText(m)</span>
                     </span>
@@ -106,6 +110,9 @@
                     bounce = new[] { R2(m.BounceFromNetM), R2(m.BounceFromCentreM) },
                     height = R2(m.ContactHeightM),
                     spin = R1(m.TopspinRpm),
+                    sidespin = R1(m.SidespinRpm),
+                    totalSpin = R1(m.TopspinRpm is { } top ? double.Hypot(top, m.SidespinRpm ?? 0) : null),
+                    spinSigma = R1(m.SpinErrorBarRpm),
                     calibrationPx = R2(m.CalibrationResidualPx),
                     fitPx = R2(m.ReprojectionRmsPx),
                     coverage = R2(m.TrackingCoverage),

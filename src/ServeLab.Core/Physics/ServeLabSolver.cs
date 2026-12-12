@@ -19,7 +19,8 @@ public sealed record ServeLabState(
     bool EnableGravity,
     bool EnableDrag,
     bool EnableMagnus,
-    bool ShowScatterZone = true)
+    bool ShowScatterZone = true,
+    double SpinTiltDeg = 0.0)
 {
     public static readonly ServeLabState Default = new(
         ContactHeightM: 2.35,
@@ -71,12 +72,13 @@ public static class ServeLabSolver
         var speedMs = state.SpeedKmh / 3.6;
         var rx = PhysicsConstants.XFarBaseline + state.ReceiverBehindBaselineM;
         var pos0 = new Vec3(-state.BehindBaselineM, 0.0, state.ContactHeightM);
-        var omega = ServePhysics.SpinVector(state.SpinRpm);
+        var omega = ServePhysics.SpinVector(state.SpinRpm, state.SpinTiltDeg);
 
         var window = ServePhysics.ServeWindow(
             contactHeightM: state.ContactHeightM,
             speedMs: speedMs,
             rpm: state.SpinRpm,
+            tiltDeg: state.SpinTiltDeg,
             behindM: state.BehindBaselineM,
             iterations: 26,
             dt: 2e-3,
@@ -92,6 +94,7 @@ public static class ServeLabSolver
             speedMs: speedMs,
             targetXM: targetX,
             rpm: state.SpinRpm,
+            tiltDeg: state.SpinTiltDeg,
             behindM: state.BehindBaselineM,
             iterations: 26,
             dt: 2e-3,
@@ -208,7 +211,7 @@ public static class ServeLabSolver
         var surface = CourtSurface.FromKey(state.SurfaceKey);
         var speedMs = state.SpeedKmh / 3.6;
         var rx = PhysicsConstants.XFarBaseline + state.ReceiverBehindBaselineM;
-        var omega = ServePhysics.SpinVector(state.SpinRpm);
+        var omega = ServePhysics.SpinVector(state.SpinRpm, state.SpinTiltDeg);
 
         // Flight is translation-invariant in x: xLand(d, th) = xLand(0, th) - d, so thMax is identical for every behindM.
         MaxRangeResult mrAtBaseline;
@@ -222,6 +225,7 @@ public static class ServeLabSolver
                 contactHeightM: state.ContactHeightM,
                 speedMs: speedMs,
                 rpm: state.SpinRpm,
+                tiltDeg: state.SpinTiltDeg,
                 behindM: 0.0,
                 dt: 2e-3,
                 tMax: 8.0,
@@ -240,6 +244,7 @@ public static class ServeLabSolver
                 contactHeightM: state.ContactHeightM,
                 speedMs: speedMs,
                 rpm: state.SpinRpm,
+                tiltDeg: state.SpinTiltDeg,
                 behindM: d,
                 iterations: 20,
                 dt: 2e-3,

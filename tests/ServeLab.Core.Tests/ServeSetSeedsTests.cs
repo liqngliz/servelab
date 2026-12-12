@@ -106,3 +106,24 @@ public sealed class ServeSetSeedsTests
         Assert.Equal(155.0, seed.SpeedKmh, 6);
     }
 }
+
+public sealed class SpinAxisTests
+{
+    [Theory]
+    [InlineData(600, 0, 600, 0)]
+    [InlineData(0, 1500, 1500, 90)]
+    [InlineData(1000, 1000, 1414.2, 45)]
+    [InlineData(1000, -1000, 1414.2, -45)]
+    [InlineData(-1000, 0, -1000, 0)]
+    public void SpinAxis_GivesTotalAndTilt(double top, double side, double rpm, double tilt)
+    {
+        var (r, t) = ServeLab.Pipeline.ServeSetSeed.SpinAxis(top, side);
+        Assert.Equal(rpm, r, 1);
+        Assert.Equal(tilt, t, 1);
+        // Round trip through the physics spin vector: (0, top, side).
+        var w = ServeLab.Core.Physics.ServePhysics.SpinVector(r, t);
+        var toRpm = 1.0 / ServeLab.Core.Physics.PhysicsConstants.RpmToRadPerSec;
+        Assert.Equal(top, w.Y * toRpm, 1);
+        Assert.Equal(side, w.Z * toRpm, 1);
+    }
+}

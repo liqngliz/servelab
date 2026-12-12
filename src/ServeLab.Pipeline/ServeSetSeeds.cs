@@ -24,18 +24,40 @@ public sealed record ServeSetSeed(
     double? BounceSpeedKmh = null,
     int InCount = 0,
     int FaultCount = 0,
-    int CloseCount = 0)
+    int CloseCount = 0,
+    double? SidespinRpm = null)
 {
+    /// <summary>Spin rate of the median topspin and sidespin together (rpm), or null without a topspin value.</summary>
+    public double? TotalSpinRpm => TopspinRpm is { } top ? double.Hypot(top, SidespinRpm ?? 0.0) : null;
+
+    /// <summary>
+    /// Lab spin (signed rpm) and axis tilt (degrees, 0 = pure topspin, +-90 = pure sidespin) for the vector
+    /// (topspin, sidespin): SpinVector(rpm, tilt) = (0, rpm cos tilt, rpm sin tilt).
+    /// </summary>
+    public static (double Rpm, double TiltDeg) SpinAxis(double topspinRpm, double sidespinRpm)
+    {
+        var total = double.Hypot(topspinRpm, sidespinRpm);
+        if (total < 1e-9)
+            return (0.0, 0.0);
+        return topspinRpm >= 0
+            ? (total, Math.Atan2(sidespinRpm, topspinRpm) * 180.0 / Math.PI)
+            : (-total, Math.Atan2(-sidespinRpm, -topspinRpm) * 180.0 / Math.PI);
+    }
+
     /// <summary>Measured values on <paramref name="state"/>; the speed slider starts at <paramref name="speedFraction"/> x the median impact speed.</summary>
     public ServeLabState ApplyTo(ServeLabState state, double speedFraction = 1.0)
     {
         static double Fit(double? value, double current, double min, double max) =>
             value is { } v && double.IsFinite(v) ? Math.Clamp(v, min, max) : current;
 
+        var (spinRpm, tiltDeg) = TopspinRpm is { } top && double.IsFinite(top)
+            ? SpinAxis(top, SidespinRpm is { } side && double.IsFinite(side) ? side : 0.0)
+            : (state.SpinRpm, state.SpinTiltDeg);
         return state with
         {
             SpeedKmh = Fit(SpeedKmh * speedFraction, state.SpeedKmh, 40, 250),
-            SpinRpm = Fit(TopspinRpm, state.SpinRpm, -5000, 15000),
+            SpinRpm = Math.Clamp(spinRpm, -5000, 15000),
+            SpinTiltDeg = Math.Clamp(tiltDeg, -90, 90),
             ContactHeightM = Fit(ContactHeightM, state.ContactHeightM, 1.8, 3.3),
             DepthInsideServiceLineM = Fit(DepthInsideServiceLineM, state.DepthInsideServiceLineM, 0, 6),
             AimScatterDeg = Fit(AimScatterDeg, state.AimScatterDeg, 0.25, 3)
@@ -100,7 +122,8 @@ public static class ServeSetSeeds
             BounceSpeedKmh: Median(cleared.Where(m => m.FlightEndSpeedKmh.HasValue).Select(m => m.FlightEndSpeedKmh!.Value)),
             InCount: kept.Count(m => !m.IsCloseCall && m.Result == ServeResult.In),
             FaultCount: kept.Count(m => !m.IsCloseCall && m.Result == ServeResult.Fault),
-            CloseCount: kept.Count(m => m.IsCloseCall));
+            CloseCount: kept.Count(m => m.IsCloseCall),
+            SidespinRpm: Median(kept.Where(m => m.SidespinRpm.HasValue).Select(m => m.SidespinRpm!.Value)));
     }
 
     /// <summary>
