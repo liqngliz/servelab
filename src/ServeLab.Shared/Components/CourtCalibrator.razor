@@ -1,0 +1,201 @@
+@using System.Globalization
+@using ServeLab.Core.Calibration
+@using ServeLab.Core.Physics
+@using Microsoft.JSInterop
+@inject IJSRuntime JS
+
+@* Player-assisted court calibration (ManualCourtCalibration): pick a landmark, tap it on a frame of the video,
+   fit, check the drawn court, then apply. The camera holds for one stationary view. *@
+<section class="court-calib" data-testid="court-calibrator" aria-labelledby="court-calib-title">
+    <h3 id="court-calib-title">Calibrate the court by hand</h3>
+    <p class="lab-import-note">
+        Pick a landmark below, then tap it on the picture. Place at least four court points spread across the court,
+        one on the net, and one more in between (a service T works). Use a frame where the camera has not moved.
+    </p>
+
+    <div class="court-calib-frame" style="aspect-ratio: @Width / @Height">
+        @if (!string.IsNullOrEmpty(_imageUrl))
+        {
+            <img src="@_imageUrl" alt="Frame of your video" />
+        }
+        <svg @ref="_overlay" viewBox="0 0 @Width @Height" preserveAspectRatio="none" data-testid="court-calib-overlay"
+             @onclick="OnTapAsync" role="img" aria-label="Tap to place the selected landmark">
+            @if (_result?.Camera is { } cam)
+            {
+                foreach (var line in CourtLines(cam))
+                {
+                    <polyline points="@line" class="court-calib-line @(_result.IsAccepted ? "ok" : "bad")" />
+                }
+            }
+            @foreach (var p in _placed)
+            {
+                var r = MarkerRadius;
+                <circle cx="@F(p.U)" cy="@F(p.V)" r="@F(r)" class="court-calib-marker @(p.Id == _selected ? "selected" : "")" />
+                @SvgText(p.U + r * 1.4, p.V - r * 1.4, r * 2.6, "court-calib-label", ShortLabel(p.Id))
+            }
+        </svg>
+    </div>
+    <div class="lab-import-row">
+        <button class="lab-chip" @onclick="NextFrameAsync" data-testid="btn-calib-frame">Another frame</button>
+        <small>@(_frameIndex + 1) of @Times.Count</small>
+    </div>
+
+    <div class="court-calib-pick">
+        <svg viewBox="-0.8 -0.8 12.57 25.37" class="court-calib-map" aria-label="Where the selected landmark is on the court">
+            <rect x="-0.8" y="-0.8" width="12.57" height="25.37" class="court-calib-map-bg" />
+            @foreach (var l in CourtGeometry.GroundLines)
+            {
+                <line x1="@F(MapX(l.Y0))" y1="@F(MapY(l.X0))" x2="@F(MapX(l.Y1))" y2="@F(MapY(l.X1))" class="court-calib-map-line" />
+            }
+            <line x1="@F(MapX(CourtGeometry.NetPostOffsetY))" y1="@F(MapY(CourtGeometry.XNet))" x2="@F(MapX(-CourtGeometry.NetPostOffsetY))" y2="@F(MapY(CourtGeometry.XNet))" class="court-calib-map-net" />
+            @if (ManualCourtCalibration.Find(_selected) is { } sel)
+            {
+                <circle cx="@F(MapX(sel.Y))" cy="@F(MapY(sel.X))" r="0.55" class="court-calib-map-dot" />
+            }
+            @SvgText(5.485, 24.4, 1.1, "court-calib-map-text", "you")
+        </svg>
+        <div class="court-calib-landmarks" role="radiogroup" aria-label="Landmark to place">
+            @foreach (var l in ManualCourtCalibration.Landmarks)
+            {
+                var placed = _placed.Any(p => p.Id == l.Id);
+                <button class="lab-chip" role="radio" aria-checked="@(l.Id == _selected ? "true" : "false")"
+                        aria-pressed="@(l.Id == _selected ? "true" : "false")" data-testid="lm-@l.Id"
+                        @onclick="() => _selected = l.Id">@(placed ? "✓ " : "")@l.Label</button>
+            }
+        </div>
+    </div>
+
+    <div class="lab-import-row">
+        <button class="lab-chip" @onclick="RemoveSelected" disabled="@(!_placed.Any(p => p.Id == _selected))" data-testid="btn-calib-remove">Remove selected point</button>
+        <button class="lab-chip" @onclick="Fit" data-testid="btn-calib-fit">Fit court</button>
+        <button class="lab-chip" @onclick="ApplyAsync" disabled="@(_result is not { IsAccepted: true })" data-testid="btn-calib-apply">Use this court and analyse again</button>
+        <button class="lab-chip" @onclick="() => OnCancel.InvokeAsync()" data-testid="btn-calib-cancel">Cancel</button>
+    </div>
+    <p class="lab-import-status" data-testid="court-calib-status" aria-live="polite">@_message</p>
+</section>
+
+@code {
+    /// <summary>Upright display size of the video: landmarks are placed in these pixels.</summary>
+    [Parameter, EditorRequired] public int Width { get; set; }
+    [Parameter, EditorRequired] public int Height { get; set; }
+    [Parameter, EditorRequired] public string InputId { get; set; } = "";
+
+    /// <summary>Candidate frame times (s) to calibrate on; the player can step through them.</summary>
+    [Parameter, EditorRequired] public IReadOnlyList<double> Times { get; set; } = [];
+
+    [Parameter] public EventCallback<ManualCalibrationResult> OnApply { get; set; }
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    private const int MaxImageWidth = 1280;
+    private ElementReference _overlay;
+    private IJSObjectReference? _calib;
+    private IJSObjectReference? _review;
+    private string? _imageUrl;
+    private int _frameIndex;
+    private string _selected = "near-centre-mark";
+    private readonly List<PlacedLandmark> _placed = [];
+    private ManualCalibrationResult? _result;
+    private string _message = "Pick a landmark, then tap it on the picture.";
+
+    private double MarkerRadius => Math.Max(Width, Height) / 160.0;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+            await LoadFrameAsync();
+    }
+
+    private async Task LoadFrameAsync()
+    {
+        if (Times.Count == 0) return;
+        try
+        {
+            _review ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/serveReview.js");
+            var urls = await _review.InvokeAsync<string[]>("thumbnails", InputId, new[] { Times[_frameIndex] }, Math.Min(Width, MaxImageWidth));
+            _imageUrl = urls.FirstOrDefault();
+            if (string.IsNullOrEmpty(_imageUrl))
+                _message = "This frame could not be read; try another frame.";
+        }
+        catch (JSException ex)
+        {
+            _message = $"This frame could not be read ({ex.Message}); try another frame.";
+        }
+        StateHasChanged();
+    }
+
+    private async Task NextFrameAsync()
+    {
+        _frameIndex = (_frameIndex + 1) % Math.Max(1, Times.Count);
+        await LoadFrameAsync();
+    }
+
+    private async Task OnTapAsync(MouseEventArgs e)
+    {
+        _calib ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/courtCalibration.js");
+        var uv = await _calib.InvokeAsync<double[]>("toImage", _overlay, e.ClientX, e.ClientY, Width, Height);
+        if (uv.Length != 2 || uv[0] < 0 || uv[1] < 0 || uv[0] >= Width || uv[1] >= Height)
+            return;
+        _placed.RemoveAll(p => p.Id == _selected);
+        _placed.Add(new PlacedLandmark(_selected, uv[0], uv[1]));
+        _result = null;
+        var label = ManualCourtCalibration.Find(_selected)!.Label;
+        // Move on to the next landmark not placed yet, in list order.
+        var next = ManualCourtCalibration.Landmarks.SkipWhile(l => l.Id != _selected).Skip(1)
+            .Concat(ManualCourtCalibration.Landmarks).FirstOrDefault(l => _placed.All(p => p.Id != l.Id));
+        if (next is not null) _selected = next.Id;
+        _message = $"Placed: {label}. {_placed.Count} point{(_placed.Count == 1 ? "" : "s")} so far.";
+    }
+
+    private void RemoveSelected()
+    {
+        _placed.RemoveAll(p => p.Id == _selected);
+        _result = null;
+    }
+
+    private void Fit()
+    {
+        _result = ManualCourtCalibration.Solve(_placed, Width, Height);
+        _message = _result.Message;
+    }
+
+    private async Task ApplyAsync()
+    {
+        if (_result is { IsAccepted: true } r)
+            await OnApply.InvokeAsync(r);
+    }
+
+    // Court lines and the net tape projected with the fitted camera, sampled so lens distortion would show.
+    private static IEnumerable<string> CourtLines(CameraModel cam)
+    {
+        var segments = CourtGeometry.GroundLines.Select(l => (new Vec3(l.X0, l.Y0, 0), new Vec3(l.X1, l.Y1, 0)))
+            .Append((new Vec3(CourtGeometry.XNet, CourtGeometry.NetPostOffsetY, CourtGeometry.NetHeightPost),
+                     new Vec3(CourtGeometry.XNet, 0, CourtGeometry.NetHeightCentre)))
+            .Append((new Vec3(CourtGeometry.XNet, 0, CourtGeometry.NetHeightCentre),
+                     new Vec3(CourtGeometry.XNet, -CourtGeometry.NetPostOffsetY, CourtGeometry.NetHeightPost)));
+        foreach (var (a, b) in segments)
+        {
+            var pts = new List<string>();
+            for (var i = 0; i <= 24; i++)
+            {
+                var t = i / 24.0;
+                if (cam.TryProject(a + t * (b - a)) is { } p)
+                    pts.Add($"{F(p.U)},{F(p.V)}");
+            }
+            if (pts.Count >= 2)
+                yield return string.Join(' ', pts);
+        }
+    }
+
+    private static string ShortLabel(string id) =>
+        string.Concat(id.Split('-').Select(w => char.ToUpperInvariant(w[0])));
+
+    // Top-view map: +X down court is up the page (near baseline at the bottom), +Y (server's left) is screen-left.
+    private static double MapX(double y) => CourtGeometry.HalfDoublesWidth - y;
+    private static double MapY(double x) => CourtGeometry.XFarBaseline - x;
+
+    // Razor treats <text> inside code blocks as its own tag, so SVG text is written as markup.
+    private static MarkupString SvgText(double x, double y, double size, string cls, string text) =>
+        new($"<text x=\"{F(x)}\" y=\"{F(y)}\" font-size=\"{F(size)}\" class=\"{cls}\">{System.Net.WebUtility.HtmlEncode(text)}</text>");
+
+    private static string F(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);
+}
