@@ -140,6 +140,8 @@
                 _status += " " + note;
             if (PortraitNote(result.Metadata) is { } portrait)
                 _status += " " + portrait;
+            if (session is BrowserMediaFileSession { AudioNote: { } audioNote } && audioNote.StartsWith("audio not decoded", StringComparison.Ordinal))
+                _status += " The sound could not be read in this browser, so serve timing uses the video only.";
             _result = result;
             await OnAnalysed.InvokeAsync(result);
         }

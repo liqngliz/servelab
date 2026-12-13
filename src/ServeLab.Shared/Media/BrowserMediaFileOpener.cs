@@ -206,9 +206,24 @@ internal sealed class BrowserMediaFileSession(
         }
     }
 
+    /// <summary>Why audio was not decoded or which fallback decoded it; null when WebCodecs decoded it or before a read.</summary>
+    public string? AudioNote { get; private set; }
+
+    /// <summary>Audio is optional: any decode failure gives null and the analysis times serves from the video.</summary>
     public async Task<AudioTrack?> ReadAudioAsync(CancellationToken cancellationToken = default)
     {
-        var bytes = await module.InvokeAsync<byte[]>("readAudio", cancellationToken, sessionId, options.AudioSampleRateHz);
+        byte[] bytes;
+        try
+        {
+            bytes = await module.InvokeAsync<byte[]>("readAudio", cancellationToken, sessionId, options.AudioSampleRateHz);
+            AudioNote = await module.InvokeAsync<string?>("audioNote", cancellationToken, sessionId);
+        }
+        catch (JSException ex)
+        {
+            AudioNote = $"audio not decoded ({ex.Message})";
+            return null;
+        }
+
         if (bytes.Length < sizeof(float))
             return null;
 

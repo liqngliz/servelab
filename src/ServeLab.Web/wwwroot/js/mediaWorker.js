@@ -290,6 +290,8 @@ function createRead(wanted, maxWidth) {
 let decodeInSoftware = false;
 let decodeFailures = 0;
 let failNextDecodeForTest = false;
+// Test hook: every WebCodecs audio decode fails as Safari on iPhone did ("AudioDecoder is not configured").
+let breakAudioDecoderForTest = false;
 
 function decoderConfig() {
     return decodeInSoftware ? { ...video.config, hardwareAcceleration: 'prefer-software' } : video.config;
@@ -562,54 +564,87 @@ function endRead(readId) {
 
 // Decodes the first audio track to PCM at the source rate. Mono downmix and resampling happen on the
 // main thread (OfflineAudioContext). The edit list start trim (AAC priming) is applied here.
+// Never throws: audio is optional. Returns { failed: reason } when WebCodecs cannot decode the track (Safari on
+// iPhone reported "AudioDecoder is not configured" after isConfigSupported passed), so the caller can fall back.
 async function decodeAudio() {
-    if (!audio || typeof AudioDecoder === 'undefined') return null;
+    if (!audio) return null;
+    if (typeof AudioDecoder === 'undefined') return { failed: 'AudioDecoder unavailable' };
     const at = audio.track;
-    const config = {
-        codec: at.codec,
-        sampleRate: at.audio.sample_rate,
-        numberOfChannels: at.audio.channel_count
-    };
-    if (audio.description) config.description = audio.description;
-    const support = await AudioDecoder.isConfigSupported(config);
+    const base = { codec: at.codec, sampleRate: at.audio.sample_rate, numberOfChannels: at.audio.channel_count };
+    // With the codec description first (AAC needs it in most browsers), then without (some decoders reject it).
+    const configs = audio.description ? [{ ...base, description: audio.description }, base] : [base];
+    let lastError = 'no supported audio config';
+    for (const config of configs) {
+        try {
+            const pcm = await decodeAudioWith(config);
+            if (pcm) return pcm;
+        } catch (e) {
+            lastError = e instanceof Error ? e.message : String(e);
+        }
+    }
+    return { failed: lastError };
+}
+
+async function decodeAudioWith(config) {
+    const at = audio.track;
+    if (breakAudioDecoderForTest) throw new Error("Failed to execute 'decode' on 'AudioDecoder': AudioDecoder is not configured (test)");
+    let support;
+    try {
+        support = await AudioDecoder.isConfigSupported(config);
+    } catch (e) {
+        throw new Error(`isConfigSupported: ${e?.message ?? e}`);
+    }
     if (!support.supported) return null;
 
     const chunks = [];
     let error = null;
     const decoder = new AudioDecoder({
         output: (data) => {
-            const n = data.numberOfFrames;
-            const ch = data.numberOfChannels;
-            const mono = new Float32Array(n);
-            const tmp = new Float32Array(n);
-            for (let c = 0; c < ch; c++) {
-                data.copyTo(tmp, { planeIndex: c, format: 'f32-planar' });
-                for (let i = 0; i < n; i++) mono[i] += tmp[i] / ch;
+            try {
+                const n = data.numberOfFrames;
+                const ch = data.numberOfChannels;
+                const mono = new Float32Array(n);
+                const tmp = new Float32Array(n);
+                for (let c = 0; c < ch; c++) {
+                    data.copyTo(tmp, { planeIndex: c, format: 'f32-planar' });
+                    for (let i = 0; i < n; i++) mono[i] += tmp[i] / ch;
+                }
+                chunks.push({ t: data.timestamp, mono });
+            } catch (e) {
+                error = error ?? `copyTo: ${e?.message ?? e}`;
+            } finally {
+                data.close();
             }
-            chunks.push({ t: data.timestamp, mono });
-            data.close();
         },
-        error: (e) => { error = e instanceof Error ? e.message : String(e); }
+        error: (e) => { error = error ?? (e instanceof Error ? e.message : String(e)); }
     });
-    decoder.configure(support.config ?? config);
-    const samples = audio.samples;
-    for (let from = 0; from < samples.length && !error; from += 512) {
-        const to = Math.min(samples.length - 1, from + 511);
-        const data = await readSampleData(samples, from, to);
-        for (let i = from; i <= to; i++) {
-            const s = samples[i];
-            decoder.decode(new EncodedAudioChunk({
-                type: 'key',
-                timestamp: Math.round((s.cts / s.timescale) * 1e6),
-                duration: Math.round((s.duration / s.timescale) * 1e6),
-                data: data[i - from]
-            }));
+    try {
+        decoder.configure(support.config ?? config);
+        const samples = audio.samples;
+        for (let from = 0; from < samples.length && !error; from += 512) {
+            const to = Math.min(samples.length - 1, from + 511);
+            const data = await readSampleData(samples, from, to);
+            for (let i = from; i <= to && !error; i++) {
+                // configure() can fail asynchronously: the decoder then closes and decode() would throw.
+                if (decoder.state !== 'configured') { error = error ?? `decoder ${decoder.state}`; break; }
+                const s = samples[i];
+                decoder.decode(new EncodedAudioChunk({
+                    type: 'key',
+                    timestamp: Math.round((s.cts / s.timescale) * 1e6),
+                    duration: Math.round((s.duration / s.timescale) * 1e6),
+                    data: data[i - from]
+                }));
+            }
+            while (!error && decoder.decodeQueueSize > 64) await new Promise((r) => setTimeout(r, 1));
         }
-        while (decoder.decodeQueueSize > 64) await new Promise((r) => setTimeout(r, 1));
+        if (!error && decoder.state === 'configured') await decoder.flush();
+    } catch (e) {
+        error = error ?? (e instanceof Error ? e.message : String(e));
+    } finally {
+        if (decoder.state !== 'closed') decoder.close();
     }
-    await decoder.flush();
-    decoder.close();
     if (error) throw new Error(error);
+    if (chunks.length === 0) return null;
 
     chunks.sort((a, b) => a.t - b.t);
     const rate = at.audio.sample_rate;
@@ -1101,6 +1136,7 @@ const handlers = {
     thumbnails: (m) => thumbnails(m.times, m.width),
     clips: (m) => clips(m.windows),
     failNextDecodeForTest: async () => { failNextDecodeForTest = true; return true; },
+    breakAudioDecoderForTest: async () => { breakAudioDecoderForTest = true; return true; },
     decodeStatus: async () => ({ decodeFailures, decodeInSoftware }),
     gpuStatus: async () => ({ gpuFailures, gpuLost }),
     open: (m) => openFile(m.file),

@@ -16,7 +16,7 @@ export async function openFile(inputId) {
     if (!file) return { sessionId: 0, info: { supported: false, error: 'Pick a video file first.' } };
 
     const worker = new Worker(new URL('./mediaWorker.js', import.meta.url), { type: 'module' });
-    const session = { worker, pending: new Map(), nextMsg: 1, fileName: file.name };
+    const session = { worker, pending: new Map(), nextMsg: 1, fileName: file.name, file, audioNote: null };
     worker.onmessage = (e) => {
         const p = session.pending.get(e.data.id);
         if (!p) return;
@@ -64,26 +64,84 @@ export function endRead(sessionId, readId) {
     return call(sessions.get(sessionId), 'endRead', { readId });
 }
 
+// Largest file the Web Audio fallback reads whole (decodeAudioData needs the entire file in memory).
+const AUDIO_FALLBACK_MAX_BYTES = 300 * 1024 * 1024;
+
 // Mono float32 PCM at targetRate, as raw little-endian bytes (avoids per-sample JSON).
+// Audio is optional: WebCodecs in the worker first, then Web Audio decodeAudioData on the main thread, else empty
+// (the analysis then times serves from the video alone). Never rejects; session.audioNote says what happened.
 export async function readAudio(sessionId, targetRate) {
     const session = sessions.get(sessionId);
-    const decoded = await call(session, 'decodeAudio');
-    if (!decoded || decoded.pcm.length === 0) return new Uint8Array(0);
-
-    let pcm = decoded.pcm;
-    if (decoded.sampleRate !== targetRate) {
-        const frames = Math.max(1, Math.round((pcm.length * targetRate) / decoded.sampleRate));
-        const ctx = new OfflineAudioContext(1, frames, targetRate);
-        const buf = ctx.createBuffer(1, pcm.length, decoded.sampleRate);
-        buf.copyToChannel(pcm, 0);
-        const src = ctx.createBufferSource();
-        src.buffer = buf;
-        src.connect(ctx.destination);
-        src.start();
-        const rendered = await ctx.startRendering();
-        pcm = rendered.getChannelData(0);
+    let decoded = null;
+    try {
+        if (audioBreakForTest) await call(session, 'breakAudioDecoderForTest');
+        decoded = await call(session, 'decodeAudio');
+    } catch (e) {
+        decoded = { failed: e?.message ?? String(e) };
     }
+    if (decoded && !decoded.failed && decoded.pcm?.length > 0) {
+        try {
+            const pcm = decoded.sampleRate === targetRate ? decoded.pcm : await resample(decoded.pcm, decoded.sampleRate, targetRate);
+            session.audioNote = null;
+            lastAudioNote = 'webcodecs';
+            return toBytes(pcm);
+        } catch (e) {
+            decoded = { failed: `resample: ${e?.message ?? e}` };
+        }
+    }
+    if (!decoded) {
+        session.audioNote = 'no audio track';
+        return new Uint8Array(0);
+    }
+
+    const pcm = audioBreakForTest === 'all' ? null : await decodeWithWebAudio(session.file, targetRate);
+    session.audioNote = pcm ? `WebCodecs audio failed (${decoded.failed ?? 'empty'}); used Web Audio` : `audio not decoded (${decoded.failed ?? 'empty'})`;
+    lastAudioNote = session.audioNote;
+    console.warn(`[media] ${session.audioNote}`);
+    return pcm ? toBytes(pcm) : new Uint8Array(0);
+}
+
+export function audioNote(sessionId) {
+    return sessions.get(sessionId)?.audioNote ?? null;
+}
+
+function toBytes(pcm) {
     return new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+}
+
+async function resample(pcm, fromRate, toRate) {
+    const frames = Math.max(1, Math.round((pcm.length * toRate) / fromRate));
+    const ctx = new OfflineAudioContext(1, frames, toRate);
+    const buf = ctx.createBuffer(1, pcm.length, fromRate);
+    buf.copyToChannel(pcm, 0);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    src.start();
+    const rendered = await ctx.startRendering();
+    return rendered.getChannelData(0);
+}
+
+// Whole-file decode at targetRate, mono. No edit-list trim (AAC priming, ~20-50 ms); the session A/V offset absorbs it.
+async function decodeWithWebAudio(file, targetRate) {
+    if (!file || file.size > AUDIO_FALLBACK_MAX_BYTES || typeof OfflineAudioContext === 'undefined') return null;
+    try {
+        const ctx = new OfflineAudioContext(1, 1, targetRate);
+        const audioBuffer = await ctx.decodeAudioData(await file.arrayBuffer());
+        const n = audioBuffer.length;
+        const ch = audioBuffer.numberOfChannels;
+        if (n === 0 || ch === 0) return null;
+        const mono = new Float32Array(n);
+        for (let c = 0; c < ch; c++) {
+            const data = audioBuffer.getChannelData(c);
+            for (let i = 0; i < n; i++) mono[i] += data[i] / ch;
+        }
+        if (audioBuffer.sampleRate === targetRate) return mono;
+        return await resample(mono, audioBuffer.sampleRate, targetRate);
+    } catch (e) {
+        console.warn(`[media] Web Audio decode failed: ${e?.message ?? e}`);
+        return null;
+    }
 }
 
 export function closeSession(sessionId) {
@@ -124,6 +182,20 @@ export function gpuStatus() {
 }
 
 // Test hook: the next hardware decode in every open session gets a corrupted chunk.
+// Test hooks for the audio fallbacks: 'webcodecs' breaks the worker's AudioDecoder in every open and later session;
+// 'all' also breaks the Web Audio fallback. Returns the number of sessions armed.
+let audioBreakForTest = null;
+export async function breakAudioForTest(mode) {
+    audioBreakForTest = mode;
+    await Promise.all([...sessions.values()].map((s) => call(s, 'breakAudioDecoderForTest')));
+    return sessions.size;
+}
+
+export function lastAudioNoteForTest() {
+    return lastAudioNote;
+}
+let lastAudioNote = null;
+
 export async function failNextDecodeForTest() {
     return await Promise.all([...sessions.values()].map((s) => call(s, 'failNextDecodeForTest')));
 }
