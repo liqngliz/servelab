@@ -57,7 +57,17 @@ public sealed record ServeFitResult(
     double? BounceSigmaNetM = null,
     double? BounceSigmaCentreM = null,
     bool IsCloseCall = false,
-    IReadOnlyList<double>? FittedPathTimes = null);
+    IReadOnlyList<double>? FittedPathTimes = null,
+    bool SpeedAtLimit = false,
+    bool SpinAtLimit = false,
+    double SpinDataFraction = 0.0)
+{
+    /// <summary>
+    /// Spin counts as measured when speed and both spin components are inside their bounds and the video, not the
+    /// spin priors, supplies at least <see cref="ServePhysicsFitter.MinSpinDataFraction"/> of the total-spin information.
+    /// </summary>
+    public bool SpinMeasured => IsValid && !SpeedAtLimit && !SpinAtLimit && SpinDataFraction >= ServePhysicsFitter.MinSpinDataFraction;
+}
 
 /// <summary>
 /// Pure C# 3D physics-constrained Levenberg-Marquardt serve trajectory fitter with Huber robust loss,
@@ -71,6 +81,22 @@ public static class ServePhysicsFitter
 
     /// <summary>Upper bound of the fitted launch speed (72 m/s); a fit at this bound did not find the serve.</summary>
     public const double MaxLaunchSpeedKmh = 72.0 * 3.6;
+
+    /// <summary>Lower bound of the fitted launch speed (10 m/s); a fit at this bound did not find the serve either.</summary>
+    public const double MinLaunchSpeedKmh = 10.0 * 3.6;
+
+    /// <summary>A fitted value within this fraction of a bound's parameter step counts as sitting on the bound.</summary>
+    private const double BoundSlackSteps = 2.0;
+
+    /// <summary>
+    /// Spin is shown as measured only when the video supplies at least this share of the total-spin information:
+    /// 1 - posterior variance / prior variance along the spin direction (judgement value, 13 Dec 2026).
+    /// </summary>
+    public const double MinSpinDataFraction = 0.5;
+
+    private const double TopspinPriorRpm = 850.0;
+    private const double TopspinPriorSigmaRpm = 950.0;
+    private const double SidespinPriorSigmaRpm = 1800.0;
     private const double FitDt = 0.004;
     private const double FinalDt = 0.002;
     private const double DefaultReadoutSeconds = 0.012;
@@ -327,8 +353,10 @@ public static class ServePhysicsFitter
         }
 
         // Compute Jacobian covariance at optimum using Huber weights from final residuals.
-        var (speedSigKmh, elevSigDeg, spinSigRpm, heightSigM, rmsPx, inliers, covariance) =
+        var (speedSigKmh, elevSigDeg, spinSigRpm, heightSigM, rmsPx, inliers, covariance, spinDataFraction) =
             EstimateUncertaintyAndRms(bestP, ctx, FinalDt, tMaxSim, finalBuf);
+        var speedAtLimit = AtBound(bestP, 0, ctx);
+        var spinAtLimit = AtBound(bestP, 3, ctx) || AtBound(bestP, 4, ctx);
 
         // Extract physical quantities and transform canonical points back to world coordinates.
         var speedKmh = bestP[0] * 3.6;
@@ -449,7 +477,10 @@ public static class ServePhysicsFitter
             BounceSigmaNetM: bounceSigmaNet,
             BounceSigmaCentreM: bounceSigmaCentre,
             IsCloseCall: isCloseCall,
-            FittedPathTimes: pathTimes);
+            FittedPathTimes: pathTimes,
+            SpeedAtLimit: speedAtLimit,
+            SpinAtLimit: spinAtLimit,
+            SpinDataFraction: spinDataFraction);
     }
 
     /// <summary>
@@ -686,7 +717,7 @@ public static class ServePhysicsFitter
         return (p, cost, iter + 1, converged);
     }
 
-    private static (double SpeedSigKmh, double ElevSigDeg, double SpinSigRpm, double HeightSigM, double RmsPx, int Inliers, double[,]? Covariance)
+    private static (double SpeedSigKmh, double ElevSigDeg, double SpinSigRpm, double HeightSigM, double RmsPx, int Inliers, double[,]? Covariance, double SpinDataFraction)
         EstimateUncertaintyAndRms(
             double[] p,
             FitContext ctx,
@@ -761,25 +792,69 @@ public static class ServePhysicsFitter
         var diagVar = InvertDiagonal(fisher);
         var sdV = Math.Sqrt(Math.Max(0.0, diagVar[0] * chi2Scale));
         var sdEl = Math.Sqrt(Math.Max(0.0, diagVar[1] * chi2Scale));
-        var sdSpin = Math.Sqrt(Math.Max(0.0, diagVar[3] * chi2Scale));
+        var unscaled = InvertFull(fisher);
+        var (sdSpin, spinDataFraction) = TotalSpinSigma(p[3], p[4], unscaled, diagVar, chi2Scale);
         var sdH = Math.Sqrt(Math.Max(0.0, diagVar[7] * chi2Scale));
 
         // Add aerodynamic model uncertainty (HANDOFF.md step 9: Cl +-15% dominates spin error, ~3% speed drag floor).
         var speedKmh = p[0] * 3.6;
         var speedSigKmh = Math.Clamp(double.Hypot(sdV * 3.6, 0.03 * speedKmh), 1.0, 35.0);
         var elevSigDeg = Math.Clamp(double.Hypot(sdEl, 0.15), 0.15, 6.0);
-        var spinSigRpm = Math.Clamp(double.Hypot(sdSpin, Math.Max(160.0, 0.15 * Math.Abs(p[3]))), 160.0, 2000.0);
+        var spinSigRpm = Math.Clamp(double.Hypot(sdSpin, Math.Max(160.0, 0.15 * double.Hypot(p[3], p[4]))), 160.0, 2000.0);
         var heightSigM = Math.Clamp(sdH, 0.04, 0.50);
 
-        var covariance = InvertFull(fisher);
-        if (covariance is not null)
+        double[,]? covariance = null;
+        if (unscaled is not null)
         {
+            covariance = new double[ParamCount, ParamCount];
             for (var a = 0; a < ParamCount; a++)
                 for (var b = 0; b < ParamCount; b++)
-                    covariance[a, b] *= chi2Scale;
+                    covariance[a, b] = unscaled[a, b] * chi2Scale;
         }
 
-        return (speedSigKmh, elevSigDeg, spinSigRpm, heightSigM, rmsPx, inliers, covariance);
+        return (speedSigKmh, elevSigDeg, spinSigRpm, heightSigM, rmsPx, inliers, covariance, spinDataFraction);
+    }
+
+    /// <summary>
+    /// Sigma of total spin |(topspin, sidespin)| from both component variances and their covariance (chi2-scaled),
+    /// and the share of its information that comes from the video: 1 - unscaled posterior variance / prior variance,
+    /// both along the direction of the fitted spin. Near zero spin the direction is undefined: the larger
+    /// component variance is used. No full covariance: sigma from the topspin diagonal and a data share of 0.
+    /// </summary>
+    public static (double SigmaRpm, double DataFraction) TotalSpinSigma(
+        double topspinRpm, double sidespinRpm, double[,]? unscaledCovariance, double[] diagVar, double chi2Scale)
+    {
+        if (unscaledCovariance is null)
+            return (Math.Sqrt(Math.Max(0.0, diagVar[3] * chi2Scale)), 0.0);
+
+        var total = double.Hypot(topspinRpm, sidespinRpm);
+        double gT, gS;
+        if (total > 1.0)
+        {
+            gT = topspinRpm / total;
+            gS = sidespinRpm / total;
+        }
+        else if (unscaledCovariance[3, 3] / (TopspinPriorSigmaRpm * TopspinPriorSigmaRpm) >=
+                 unscaledCovariance[4, 4] / (SidespinPriorSigmaRpm * SidespinPriorSigmaRpm))
+        {
+            (gT, gS) = (1.0, 0.0);
+        }
+        else
+        {
+            (gT, gS) = (0.0, 1.0);
+        }
+
+        var post = gT * gT * unscaledCovariance[3, 3] + 2.0 * gT * gS * unscaledCovariance[3, 4] + gS * gS * unscaledCovariance[4, 4];
+        post = Math.Max(0.0, post);
+        var prior = gT * gT * TopspinPriorSigmaRpm * TopspinPriorSigmaRpm + gS * gS * SidespinPriorSigmaRpm * SidespinPriorSigmaRpm;
+        var dataFraction = Math.Clamp(1.0 - post / prior, 0.0, 1.0);
+        return (Math.Sqrt(post * chi2Scale), dataFraction);
+    }
+
+    private static bool AtBound(double[] p, int k, FitContext ctx)
+    {
+        var slack = BoundSlackSteps * DiffStep[k];
+        return p[k] <= GetLowerBound(k, ctx) + slack || p[k] >= GetUpperBound(k, ctx) - slack;
     }
 
     private static double[] EvaluateResiduals(
@@ -894,8 +969,8 @@ public static class ServePhysicsFitter
         res[idx++] = (p[6] - ctx.PriorY0) / ctx.SigY0;
         res[idx++] = (p[7] - ctx.PriorH0) / ctx.SigH0;
         res[idx++] = (p[8] - ctx.PriorT0) / ctx.SigT0;
-        res[idx++] = (p[3] - 850.0) / 950.0;           // physical serve topspin prior (regularizes behind-baseline depth-spin degeneracy)
-        res[idx++] = p[4] / 1800.0;                    // gentle sidespin prior
+        res[idx++] = (p[3] - TopspinPriorRpm) / TopspinPriorSigmaRpm; // physical serve topspin prior (regularizes behind-baseline depth-spin degeneracy)
+        res[idx++] = p[4] / SidespinPriorSigmaRpm;                    // gentle sidespin prior
         res[idx++] = (p[9] - ctx.PriorReadout) / ctx.SigReadout;
 
         return res;

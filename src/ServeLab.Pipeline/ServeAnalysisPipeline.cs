@@ -155,7 +155,7 @@ public sealed class ServeAnalysisPipeline(
         for (var i = 0; i < finalFits.Count; i++)
         {
             var (fit, meas) = finalFits[i];
-            if (!fit.IsValid || disputed.Contains(i)) continue;
+            if (!fit.IsValid || fit.SpeedAtLimit || disputed.Contains(i)) continue;
             samples.Add(new AnalyzedServeSample(
                 ServeNumber: ToDetectedNumber(meas.Serve.ServeNumber),
                 SpeedKmh: fit.SpeedKmh,
@@ -171,7 +171,8 @@ public sealed class ServeAnalysisPipeline(
                 IsIn: fit.IsIn,
                 IsNetFault: fit.IsNetFault,
                 CallDetail: fit.CallDetail,
-                ClearedNet: !fit.IsNetFault && fit.BounceFromNetM is > 0.05));
+                ClearedNet: !fit.IsNetFault && fit.BounceFromNetM is > 0.05,
+                SpinMeasured: fit.SpinMeasured));
         }
 
         var sessionStats = SessionAnalyzer.Compute(
@@ -272,11 +273,38 @@ public sealed class ServeAnalysisPipeline(
             return (fit, failed);
         }
 
+        // A launch speed on a solver bound means the fit did not find the serve's flight: no speed, call, landing or
+        // spin from it. The detected serve, its contact time and the pose contact height stay.
+        if (fit.SpeedAtLimit)
+        {
+            var limited = new ServeMeasurement(
+                Serve: tw.Serve,
+                SpeedKmh: null,
+                LaunchAngleDeg: null,
+                SpinRpm: null,
+                ContactHeightM: tw.PosePrior.IsReliable ? tw.PosePrior.ContactHeightM : null,
+                BounceFromNetM: null,
+                BounceFromCentreM: null,
+                Result: ServeResult.Unknown,
+                TrackingCoverage: tw.FinalTrajectory.FlightCoverage,
+                CalibrationResidualPx: calRes,
+                CallDetail: "unknown",
+                ReprojectionRmsPx: fit.ReprojectionRmsPx,
+                AudioContactAccepted: tw.Timing.AudioContactAccepted,
+                AudioBounceAccepted: tw.Timing.AudioBounceAccepted,
+                Overlay: ServeOverlayBuilder.Build(tw, fit: null),
+                NotMeasuredReason: fit.SpeedKmh <= ServePhysicsFitter.MinLaunchSpeedKmh + 1.0
+                    ? "fit stopped at the lowest speed it allows"
+                    : "fit stopped at the highest speed it allows");
+            return (fit, limited);
+        }
+
+        var spinMeasured = fit.SpinMeasured;
         var measurement = new ServeMeasurement(
             Serve: tw.Serve with { ContactSeconds = fit.ContactTimeSeconds },
             SpeedKmh: fit.SpeedKmh,
             LaunchAngleDeg: fit.LaunchAngleDeg,
-            SpinRpm: fit.TotalSpinRpm,
+            SpinRpm: spinMeasured ? fit.TotalSpinRpm : null,
             ContactHeightM: fit.ContactHeightM,
             BounceFromNetM: fit.BounceFromNetM,
             BounceFromCentreM: fit.BounceFromCentreM,
@@ -285,9 +313,9 @@ public sealed class ServeAnalysisPipeline(
             CalibrationResidualPx: calRes,
             SpeedErrorBarKmh: fit.SpeedSigmaKmh,
             LaunchAngleErrorBarDeg: fit.LaunchAngleSigmaDeg,
-            SpinErrorBarRpm: fit.SpinSigmaRpm,
-            TopspinRpm: fit.TopspinRpm,
-            SidespinRpm: fit.SidespinRpm,
+            SpinErrorBarRpm: spinMeasured ? fit.SpinSigmaRpm : null,
+            TopspinRpm: spinMeasured ? fit.TopspinRpm : null,
+            SidespinRpm: spinMeasured ? fit.SidespinRpm : null,
             ContactHeightErrorBarM: fit.ContactHeightSigmaM,
             IsNetFault: fit.IsNetFault,
             CallDetail: fit.CallDetail,
@@ -300,7 +328,10 @@ public sealed class ServeAnalysisPipeline(
             BounceSigmaNetM: fit.BounceSigmaNetM,
             BounceSigmaCentreM: fit.BounceSigmaCentreM,
             IsCloseCall: fit.IsCloseCall,
-            Overlay: ServeOverlayBuilder.Build(tw, fit));
+            Overlay: ServeOverlayBuilder.Build(tw, fit),
+            SpinNotMeasuredReason: spinMeasured ? null
+                : fit.SpinAtLimit ? "fit stopped at a spin limit"
+                : "the flight does not pin the spin down");
 
         return (fit, measurement);
     }

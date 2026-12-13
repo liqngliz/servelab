@@ -37,6 +37,10 @@
                             {
                                 <span class="lab-thumb-spin" title="@($"{top:0} topspin, {Math.Abs(m.SidespinRpm ?? 0):0} sidespin")"> · @double.Hypot(top, m.SidespinRpm ?? 0).ToString("0", CultureInfo.InvariantCulture) rpm</span>
                             }
+                            else if (m.SpinNotMeasuredReason is { } spinWhy)
+                            {
+                                <span class="lab-thumb-spin" title="@spinWhy"> · spin not measured</span>
+                            }
                         }
                         <span class="lab-call @CallClass(m)"> · @CallText(m)</span>
                     </span>
@@ -148,6 +152,8 @@
                     sidespin = R1(m.SidespinRpm),
                     totalSpin = R1(m.TopspinRpm is { } top ? double.Hypot(top, m.SidespinRpm ?? 0) : null),
                     spinSigma = R1(m.SpinErrorBarRpm),
+                    spinNote = m.SpinNotMeasuredReason,
+                    notMeasured = m.NotMeasuredReason,
                     calibrationPx = R2(m.CalibrationResidualPx),
                     fitPx = R2(m.ReprojectionRmsPx),
                     coverage = R2(m.TrackingCoverage),
@@ -291,6 +297,7 @@
     private static string CallText(ServeMeasurement m) => m switch
     {
         { CameraDisputed: true } => "not measured (court unsure)",
+        { NotMeasuredReason: { } why } => $"not measured ({why})",
         _ when !ServeSetSeeds.IsMeasured(m) => "not measured",
         { IsCloseCall: true } => "close",
         { IsNetFault: true } => "net",

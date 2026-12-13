@@ -319,6 +319,19 @@ public sealed class Stage4EndToEndValidationTests(ITestOutputHelper output, Full
             .Where(x => x.M is { CameraDisputed: true })
             .ToList();
         output.WriteLine($"Camera disputed (not measured): {disputedRows.Count} [{string.Join(", ", disputedRows.Select(x => x.Row.ClipId))}]");
+        var mapped = index
+            .Select(row => (Row: row, M: map.TryGetValue(keyIsClipId ? row.ClipId : row.NeutralId, out var m) ? m : null))
+            .Where(x => x.M is not null && x.Row.ServerEnd == CourtEnd.Near)
+            .ToList();
+        var limited = mapped.Where(x => x.M!.NotMeasuredReason is not null).ToList();
+        output.WriteLine($"Fit on a speed limit (not measured): {limited.Count} [{string.Join(", ", limited.Select(x => $"{x.Row.ClipId}: {x.M!.NotMeasuredReason}"))}]");
+        var withSpeed = mapped.Where(x => x.M!.SpeedKmh.HasValue).ToList();
+        var spinMeasured = withSpeed.Count(x => x.M!.TopspinRpm.HasValue);
+        output.WriteLine($"Spin measured: {spinMeasured}/{withSpeed.Count} near-end serves with a speed; withheld: " +
+            string.Join(", ", withSpeed.Where(x => x.M!.SpinNotMeasuredReason is not null).GroupBy(x => x.M!.SpinNotMeasuredReason).Select(g => $"{g.Key} = {g.Count()}")));
+        var spins = withSpeed.Where(x => x.M!.SpinRpm.HasValue).Select(x => x.M!.SpinRpm!.Value).Order().ToArray();
+        if (spins.Length > 0)
+            output.WriteLine($"Measured total spin: median {spins[spins.Length / 2]:F0} rpm, range {spins[0]:F0}-{spins[^1]:F0} rpm");
         foreach (var group in rows.GroupBy(x => x.Row.RecordingGroup).OrderBy(g => g.Key).Prepend(rows.GroupBy(_ => "all").Single()))
         {
             var close = group.Where(x => x.M!.IsCloseCall).ToList();

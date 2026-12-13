@@ -19,7 +19,8 @@ public sealed record AnalyzedServeSample(
     bool IsIn,
     bool IsNetFault,
     string CallDetail,
-    bool ClearedNet);
+    bool ClearedNet,
+    bool SpinMeasured = true);
 
 public sealed record ServeTypeSummary(
     string Label,
@@ -142,10 +143,12 @@ public static class SessionAnalyzer
         var wideCount = list.Count(s => !s.IsIn && string.Equals(s.CallDetail, "wide", StringComparison.OrdinalIgnoreCase));
 
         var speeds = list.Select(s => s.SpeedKmh).ToArray();
-        var topspins = list.Select(s => s.TopspinRpm).ToArray();
+        // Spin statistics only from serves whose spin the video pinned down; none: no spin information (sigma 2000 rpm).
+        var spinList = list.Where(s => s.SpinMeasured).ToList();
+        var topspins = spinList.Count > 0 ? spinList.Select(s => s.TopspinRpm).ToArray() : [0.0];
         var angles = list.Select(s => s.LaunchAngleDeg).ToArray();
         var heights = list.Select(s => s.ContactHeightM).ToArray();
-        var spinSigmas = list.Select(s => s.SpinSigmaRpm).OrderBy(v => v).ToArray();
+        var spinSigmas = spinList.Count > 0 ? spinList.Select(s => s.SpinSigmaRpm).OrderBy(v => v).ToArray() : [2000.0];
 
         var meanSpeed = Mean(speeds);
         var sdSpeed = SampleSd(speeds, meanSpeed);
@@ -266,7 +269,9 @@ public static class SessionAnalyzer
         var sigma = Math.Clamp(rawSigma, 0.4, 3.0);
         var h = Math.Clamp(all.MeanContactHeightM, 1.80, 3.10);
         // Respect player's observed maximum topspin (90th percentile capped cleanly so 1 outlier doesn't invent impossible spin).
-        var sortedSpin = serves.Select(s => Math.Max(0.0, s.TopspinRpm)).OrderBy(v => v).ToArray();
+        // Measured spins when there are any; otherwise the fitted values as before (prior-led, but the search needs a range).
+        var spinServes = serves.Where(s => s.SpinMeasured).ToList();
+        var sortedSpin = (spinServes.Count > 0 ? spinServes : serves).Select(s => Math.Max(0.0, s.TopspinRpm)).OrderBy(v => v).ToArray();
         var maxSpin = Math.Clamp(sortedSpin[(int)Math.Min(sortedSpin.Length - 1, sortedSpin.Length * 0.90)], 300.0, 3800.0);
         var sortedSpeed = serves.Select(s => s.SpeedKmh).OrderBy(v => v).ToArray();
         var maxSpeed = Math.Clamp(sortedSpeed[(int)Math.Min(sortedSpeed.Length - 1, sortedSpeed.Length * 0.90)] * 1.03, 70.0, 215.0);

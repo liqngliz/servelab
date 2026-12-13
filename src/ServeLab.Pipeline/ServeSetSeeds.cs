@@ -123,7 +123,8 @@ public static class ServeSetSeeds
             ServeCount: kept.Count,
             DroppedCount: serves.Count - kept.Count,
             SpeedKmh: Median(kept.Select(m => m.SpeedKmh!.Value))!.Value,
-            TopspinRpm: Median(kept.Where(m => m.TopspinRpm.HasValue).Select(m => m.TopspinRpm!.Value)),
+            // Low video quality: spin is not shown or applied, so the Lab keeps the user's own spin and axis.
+            TopspinRpm: spinRough ? null : Median(kept.Where(m => m.TopspinRpm.HasValue).Select(m => m.TopspinRpm!.Value)),
             ContactHeightM: Median(kept.Where(m => m.ContactHeightM.HasValue).Select(m => m.ContactHeightM!.Value)),
             DepthInsideServiceLineM: Median(cleared.Select(m => ServiceBoxLengthM - m.BounceFromNetM!.Value)),
             AimScatterDeg: stats is { TrueScatterDeg: > 0 } ? stats.TrueScatterDeg : null,
@@ -135,17 +136,18 @@ public static class ServeSetSeeds
             InCount: kept.Count(m => !m.IsCloseCall && m.Result == ServeResult.In),
             FaultCount: kept.Count(m => !m.IsCloseCall && m.Result == ServeResult.Fault),
             CloseCount: kept.Count(m => m.IsCloseCall),
-            SidespinRpm: Median(kept.Where(m => m.SidespinRpm.HasValue).Select(m => m.SidespinRpm!.Value)));
+            SidespinRpm: spinRough ? null : Median(kept.Where(m => m.SidespinRpm.HasValue).Select(m => m.SidespinRpm!.Value)));
     }
 
     /// <summary>
-    /// A serve counts when the fit gave a speed below its upper bound and a landing or net impact. A fit at the
-    /// bound or with no landing ("unknown") did not find the serve's flight. A serve whose court camera disagrees
+    /// A serve counts when the fit gave a speed strictly between its bounds and a landing or net impact. A fit at
+    /// either bound or with no landing ("unknown") did not find the serve's flight. A serve whose court camera disagrees
     /// with a better-calibrated serve of the session (CameraDisputed) does not count either.
     /// </summary>
     public static bool IsMeasured(ServeMeasurement m) =>
         !m.CameraDisputed &&
-        m.SpeedKmh is > 0 and var kmh && kmh < ServePhysicsFitter.MaxLaunchSpeedKmh - 0.5 &&
+        m.NotMeasuredReason is null &&
+        m.SpeedKmh is > 0 and var kmh && kmh > ServePhysicsFitter.MinLaunchSpeedKmh + 0.5 && kmh < ServePhysicsFitter.MaxLaunchSpeedKmh - 0.5 &&
         m.Result != ServeResult.Unknown &&
         !string.Equals(m.CallDetail, "unknown", StringComparison.OrdinalIgnoreCase);
 
@@ -176,5 +178,6 @@ public static class ServeSetSeeds
         IsIn: m.Result == ServeResult.In,
         IsNetFault: m.IsNetFault,
         CallDetail: m.CallDetail ?? string.Empty,
-        ClearedNet: !m.IsNetFault && m.BounceFromNetM is > 0.05);
+        ClearedNet: !m.IsNetFault && m.BounceFromNetM is > 0.05,
+        SpinMeasured: m.TopspinRpm.HasValue);
 }

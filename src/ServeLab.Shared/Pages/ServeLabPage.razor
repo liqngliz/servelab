@@ -72,7 +72,11 @@
                     }
                     @if (seed.SpinRough)
                     {
-                        <dd class="lab-speed-detail">Rough: video quality limits spin</dd>
+                        <dd class="lab-speed-detail" id="seed-spin-note">Video quality too low to measure spin; your spin setting is kept</dd>
+                    }
+                    else if (seed.TopspinRpm is null)
+                    {
+                        <dd class="lab-speed-detail" id="seed-spin-note">The flights do not pin the spin down; your spin setting is kept</dd>
                     }
                 </div>
                 <div>
