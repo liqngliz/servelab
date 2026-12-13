@@ -226,10 +226,15 @@ public static class ServerPoseEstimator
         var posSigmaX = 0.55;
         var posSigmaY = 0.35;
 
+        // Underarm serves (owner decision 14 Dec 2026): a contact below 1.65 m is accepted only when no wrist near contact
+        // is raised above it, so a stray low ball pixel cannot pull an overhead serve's prior down.
+        var wristTopZ = peakWristPx is { } pw ? camera.UnprojectToPlaneX(pw.U, pw.V, contactPlaneX)?.Z : null;
         if (contactPixel is { } cpx)
         {
             var hit = camera.UnprojectToPlaneX(cpx.U, cpx.V, contactPlaneX);
-            if (hit is { } h && h.Z is >= 1.65 and <= 3.55 && Math.Abs(h.Y - footY) <= 2.2)
+            var heightOk = hit is { } hz && (hz.Z is >= 1.65 and <= 3.55
+                || (hz.Z is >= PhysicsConstants.MinContactHeightM and < 1.65 && wristTopZ is { } wz && wz <= hz.Z + 0.35));
+            if (heightOk && hit is { } h && Math.Abs(h.Y - footY) <= 2.2)
             {
                 contactWorld = h;
                 contactHeight = h.Z;

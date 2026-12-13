@@ -54,7 +54,7 @@ public sealed record ServeTypeSummary(
     {
         SpeedKmh = Math.Clamp(MeanSpeedKmh, 40.0, 230.0),
         SpinRpm = Math.Clamp(MeanTopspinRpm, 0.0, 4500.0),
-        ContactHeightM = Math.Clamp(MeanContactHeightM, 1.70, 3.20),
+        ContactHeightM = Math.Clamp(MeanContactHeightM, PhysicsConstants.MinContactHeightM, 3.20),
         DepthInsideServiceLineM = Math.Clamp(MeanTargetDepthInsideServiceLineM, 0.15, 5.0),
         AimScatterDeg = Math.Clamp(TrueScatterDeg, 0.3, 4.0)
     };
@@ -267,7 +267,7 @@ public static class SessionAnalyzer
         }
 
         var sigma = Math.Clamp(rawSigma, 0.4, 3.0);
-        var h = Math.Clamp(all.MeanContactHeightM, 1.80, 3.10);
+        var h = Math.Clamp(all.MeanContactHeightM, PhysicsConstants.MinContactHeightM, 3.10);
         // Respect player's observed maximum topspin (90th percentile capped cleanly so 1 outlier doesn't invent impossible spin).
         // Measured spins when there are any; otherwise the fitted values as before (prior-led, but the search needs a range).
         var spinServes = serves.Where(s => s.SpinMeasured).ToList();

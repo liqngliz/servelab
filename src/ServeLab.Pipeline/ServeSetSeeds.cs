@@ -70,7 +70,7 @@ public sealed record ServeSetSeed(
             SpinTiltDeg = Math.Clamp(tiltDeg, -90, 90),
             Side = seedSide,
             AimFromCentreLineM = aimFromCentre,
-            ContactHeightM = Fit(ContactHeightM, state.ContactHeightM, 1.8, 3.3),
+            ContactHeightM = Fit(ContactHeightM, state.ContactHeightM, PhysicsConstants.MinContactHeightM, PhysicsConstants.MaxLabContactHeightM),
             DepthInsideServiceLineM = Fit(DepthInsideServiceLineM, state.DepthInsideServiceLineM, 0, 6),
             AimScatterDeg = Fit(AimScatterDeg, state.AimScatterDeg, 0.25, 3)
         };

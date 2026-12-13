@@ -111,7 +111,7 @@ public static class ServePhysicsFitter
     // Parameter indices in canonical serve coordinates (+X down court from server baseline at X=0):
     // 0: vMs (m/s), 1: elevDeg, 2: azimDeg, 3: topspinRpm, 4: sidespinRpm,
     // 5: x0M, 6: y0M, 7: h0M, 8: t0Sec, 9: readoutSec
-    private static readonly double[] ParamMin = [10.0, -14.0, -28.0, 0.0, -3500.0, -1.2, -5.2, 1.50, -100.0, 0.0];
+    private static readonly double[] ParamMin = [10.0, -14.0, -28.0, 0.0, -3500.0, -1.2, -5.2, PhysicsConstants.MinContactHeightM, -100.0, 0.0];
     private static readonly double[] ParamMax = [72.0,  36.0,  28.0, 4500.0,  3500.0,  1.0,  5.2, 3.60, 1e6,    0.032];
     private static readonly double[] DiffStep = [0.06,  0.03,  0.03,  25.0,    25.0,   0.015, 0.015, 0.012, 0.0015, 0.001];
 
@@ -168,7 +168,7 @@ public static class ServePhysicsFitter
         var priorContactCanon = ToCanonical(input.PosePrior.EstimatedContactWorld, isFar);
         var priorX0 = Math.Clamp(priorContactCanon.X, -0.75, 0.55);
         var priorY0 = Math.Clamp(priorContactCanon.Y, -4.8, 4.8);
-        var priorH0 = Math.Clamp(input.PosePrior.ContactHeightM, 1.65, 3.45);
+        var priorH0 = Math.Clamp(input.PosePrior.ContactHeightM, PhysicsConstants.MinContactHeightM, 3.45);
         var sigX0 = Math.Clamp(input.PosePrior.ContactPositionSigmaXM, 0.25, 0.40);
         var sigY0 = Math.Clamp(input.PosePrior.ContactPositionSigmaYM, 0.20, 1.50);
         var sigH0 = Math.Clamp(input.PosePrior.ContactHeightSigmaM, 0.12, 0.45);
@@ -553,6 +553,9 @@ public static class ServePhysicsFitter
         return vy <= maxDown;
     }
 
+    /// <summary>Pose contact heights below this add upward-launch starting points (underarm serves, 14 Dec 2026).</summary>
+    public const double UnderarmContactHeightM = 1.65;
+
     private static List<double[]> BuildInitialSeeds(
         ServeFitInput input,
         FitContext ctx,
@@ -599,6 +602,13 @@ public static class ServePhysicsFitter
             seeds.Add([36.0, -1.5, azGuess, 900.0, 0.0, x0, y0, h0, t0, readout]);
             seeds.Add([48.0, -3.5, azGuess, 400.0, 0.0, x0, y0, h0, tEarly, readout]);
             seeds.Add([26.0,  3.5, azGuess, 1600.0, 0.0, x0, y0, h0, t0, readout]);
+            if (h0 < UnderarmContactHeightM)
+            {
+                // Underarm serve: slower, launched upward to clear the net from a low contact.
+                seeds.Add([22.0, 8.0, azGuess, 600.0, 0.0, x0, y0, h0, t0, readout]);
+                seeds.Add([28.0, 5.0, azGuess, 600.0, 0.0, x0, y0, h0, tEarly, readout]);
+                seeds.Add([17.0, 13.0, azGuess, 300.0, 0.0, x0, y0, h0, t0, readout]);
+            }
         }
 
         return seeds;

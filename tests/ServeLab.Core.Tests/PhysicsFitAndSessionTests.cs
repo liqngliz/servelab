@@ -26,6 +26,36 @@ public sealed class PhysicsFitAndSessionTests
     }
 
     [Fact]
+    public void ServePhysicsFitter_SyntheticUnderarmServe_RecoversLowContactAndSpeed()
+    {
+        // Underarm serve (owner decision 14 Dec 2026): contact 0.9 m, 90 km/h, launched 9 degrees up over the net.
+        var cam = CameraModel.FromLookAt(1280, 720, 980.0, new Vec3(-5.8, -0.5, 1.6), new Vec3(12.0, 0.0, 0.5));
+        const double trueSpeedKmh = 90.0;
+        const double trueElevDeg = 9.0; // clears the net (6 degrees from 0.9 m clips it)
+        const double trueAzimDeg = 5.0;
+        const double trueT0 = 1.000;
+        var pos0 = new Vec3(0.30, -0.90, 0.90);
+        var (flight, post, sim, bouncePx) = SynthesizeProjectedServe(
+            cam, isFar: false, pos0, trueSpeedKmh, trueElevDeg, trueAzimDeg, 600.0, 0.0, trueT0, 0.0, fps: 30.0, jitterPx: 1.0, seed: 11);
+
+        var posePrior = new ServerContactPrior(
+            new Vec3(0.0, -0.90, 0.0), pos0, pos0.Z, 0.16, 0.40, 0.25, null, null, 0.85, 5, true);
+        var timing = new ServeTimingResult(
+            ContactSeconds: trueT0, ContactSigmaSeconds: 0.010, AudioContactAccepted: false, null, null,
+            BounceSeconds: trueT0 + sim.TLand!.Value + 0.01, BounceSigmaSeconds: 0.02, AudioBounceAccepted: false, null, null,
+            FlightTimeSeconds: null, FlightTimeSigmaSeconds: null, 0.018, 0.065, 0.0, "visual", "visual");
+        var fit = ServePhysicsFitter.Fit(new ServeFitInput(
+            FlightPoints: flight, PostBouncePoints: post, RepresentativeCamera: cam, ServerEnd: DetectedCourtEnd.Near,
+            PosePrior: posePrior, Timing: timing, BouncePixel: bouncePx,
+            BounceWorldHint: new Vec3(sim.XLand!.Value, sim.YLand!.Value, PhysicsConstants.Radius), ObservedBounceBeyondNet: true));
+
+        Assert.True(fit.IsValid, "Expected valid fit.");
+        Assert.False(fit.SpeedAtLimit);
+        Assert.True(fit.ContactHeightM is >= 0.70 and <= 1.10, $"h0={fit.ContactHeightM:F2} v={fit.SpeedKmh:F1} el={fit.LaunchAngleDeg:F1} t0={fit.ContactTimeSeconds:F3} rms={fit.ReprojectionRmsPx:F2} first={flight[0].TimestampSeconds:F3}");
+        Assert.True(Math.Abs(fit.SpeedKmh - trueSpeedKmh) <= 6.0, $"v={fit.SpeedKmh:F1} h0={fit.ContactHeightM:F2} el={fit.LaunchAngleDeg:F1}");
+    }
+
+    [Fact]
     public void ServePhysicsFitter_SyntheticNearServeWithRollingShutterAndOutlier_RecoversPhysicsAndSpeed()
     {
         var cam = CameraModel.FromLookAt(1280, 720, 980.0, new Vec3(-5.8, -0.5, 2.0), new Vec3(12.0, 0.0, 0.5));
@@ -128,7 +158,7 @@ public sealed class PhysicsFitAndSessionTests
 
         Assert.True(fit.IsValid);
         Assert.True(fit.IsIn, $"Expected Far IN serve, got {fit.CallDetail}");
-        Assert.InRange(Math.Abs(fit.SpeedKmh - trueSpeedKmh), 0.0, 6.0);
+        Assert.True(Math.Abs(fit.SpeedKmh - trueSpeedKmh) <= 6.0, $"v={fit.SpeedKmh:F1} h0={fit.ContactHeightM:F2} el={fit.LaunchAngleDeg:F1}");
         Assert.InRange(Math.Abs(fit.ContactTimeSeconds - trueT0), 0.0, 0.030);
         Assert.True(fit.BounceFromNetM.HasValue);
         var expectedFromNet = sim.XLand.Value - CourtGeometry.XNet;
@@ -173,7 +203,7 @@ public sealed class PhysicsFitAndSessionTests
         Assert.NotNull(fit.FlightEndSpeedKmh);
         Assert.InRange(Math.Abs(fit.FlightEndSpeedKmh.Value - sim.VNetMs!.Value * 3.6), 0.0, 6.0);
         Assert.Equal(0.0, fit.BounceFromNetM!.Value, 3);
-        Assert.InRange(Math.Abs(fit.SpeedKmh - trueSpeedKmh), 0.0, 6.0);
+        Assert.True(Math.Abs(fit.SpeedKmh - trueSpeedKmh) <= 6.0, $"v={fit.SpeedKmh:F1} h0={fit.ContactHeightM:F2} el={fit.LaunchAngleDeg:F1}");
     }
 
     [Fact]

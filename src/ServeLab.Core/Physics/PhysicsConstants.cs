@@ -15,6 +15,13 @@ public static class PhysicsConstants
     public const double XServiceLine = 18.285;
     public const double XFarBaseline = 23.77;
     public const double NetHeightCentre = 0.914;
+
+    /// <summary>
+    /// Contact height range for serves (m). Owner decision 14 Dec 2026: underarm serves count, so the floor is 0.30 m
+    /// (was 1.5 m in the fitter and 1.8 m in the Serve Lab). Upper end unchanged.
+    /// </summary>
+    public const double MinContactHeightM = 0.30;
+    public const double MaxLabContactHeightM = 3.30;
     public const double NetHeightPost = 1.07;
 
     public const double BounceE = 0.75;
