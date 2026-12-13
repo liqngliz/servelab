@@ -52,11 +52,11 @@
     }
 
     /// <summary>
-    /// Warning for portrait video (display height above width, rotation applied). From 6 m back a portrait frame spans
-    /// about 4.4 m at the near baseline, so the court corners the calibration needs are out of view (14 Dec 2026 check).
+    /// Note for portrait video (display height above width, rotation applied). Portrait serves are measured only when
+    /// the court calibration fits and half the flight is tracked (ServeAnalysisPipeline.PortraitNotMeasuredReason).
     /// </summary>
     public static string? PortraitNote(VideoMetadata metadata) => metadata.IsPortrait
-        ? "This video is portrait. The court calibration needs the whole court, which only fits with the phone held sideways: film in landscape."
+        ? "This video is portrait: a serve is measured only when the court is recognised and at least half its flight is tracked. Landscape gives the most reliable numbers."
         : null;
 
     // Clips up to this length are analysed as one serve; longer videos go through serve detection.
@@ -79,7 +79,7 @@
     private DeviceCheck? _deviceCheck;
     private VideoAnalysisResult? _result;
     private double _fraction;
-    private string _status = "Film 5 to 10 serves in landscape with the camera about 6 m behind the baseline you serve from, then pick the video.";
+    private string _status = "Film 5 to 10 serves, landscape if you can, with the camera about 6 m behind the baseline you serve from, then pick the video.";
 
     private async Task RunAsync()
     {

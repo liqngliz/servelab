@@ -3,6 +3,7 @@ using ServeLab.Core.Audio;
 using ServeLab.Core.Calibration;
 using ServeLab.Core.Detection;
 using ServeLab.Core.Physics;
+using ServeLab.Core.Tracking;
 
 namespace ServeLab.Pipeline;
 
@@ -155,7 +156,7 @@ public sealed class ServeAnalysisPipeline(
         for (var i = 0; i < finalFits.Count; i++)
         {
             var (fit, meas) = finalFits[i];
-            if (!fit.IsValid || fit.SpeedAtLimit || disputed.Contains(i)) continue;
+            if (!fit.IsValid || fit.SpeedAtLimit || meas.NotMeasuredReason is not null || disputed.Contains(i)) continue;
             samples.Add(new AnalyzedServeSample(
                 ServeNumber: ToDetectedNumber(meas.Serve.ServeNumber),
                 SpeedKmh: fit.SpeedKmh,
@@ -274,8 +275,10 @@ public sealed class ServeAnalysisPipeline(
         }
 
         // A launch speed on a solver bound means the fit did not find the serve's flight: no speed, call, landing or
-        // spin from it. The detected serve, its contact time and the pose contact height stay.
-        if (fit.SpeedAtLimit)
+        // spin from it. The detected serve, its contact time and the pose contact height stay. Portrait video gets the
+        // same treatment when its gate fails (PortraitNotMeasuredReason).
+        var portraitReason = PortraitNotMeasuredReason(tw, fit);
+        if (fit.SpeedAtLimit || portraitReason is not null)
         {
             var limited = new ServeMeasurement(
                 Serve: tw.Serve,
@@ -293,9 +296,9 @@ public sealed class ServeAnalysisPipeline(
                 AudioContactAccepted: tw.Timing.AudioContactAccepted,
                 AudioBounceAccepted: tw.Timing.AudioBounceAccepted,
                 Overlay: ServeOverlayBuilder.Build(tw, fit: null),
-                NotMeasuredReason: fit.SpeedKmh <= ServePhysicsFitter.MinLaunchSpeedKmh + 1.0
+                NotMeasuredReason: portraitReason ?? (fit.SpeedKmh <= ServePhysicsFitter.MinLaunchSpeedKmh + 1.0
                     ? "fit stopped at the lowest speed it allows"
-                    : "fit stopped at the highest speed it allows");
+                    : "fit stopped at the highest speed it allows"));
             return (fit, limited);
         }
 
@@ -334,6 +337,48 @@ public sealed class ServeAnalysisPipeline(
                 : "the flight does not pin the spin down");
 
         return (fit, measurement);
+    }
+
+    /// <summary>
+    /// Smallest share of the contact-to-bounce flight a portrait serve must track (owner decision 14 Dec 2026). At this
+    /// cut, with every bounce cue removed, the 72 landscape validation serves scored speed ±15% 34/70, in/fault 44/71
+    /// and median landing 1.91 m (FlightTruncationValidationTests).
+    /// </summary>
+    public const double MinPortraitFlightFraction = 0.5;
+
+    /// <summary>
+    /// Lowest plausible portrait focal length as a share of the long image side. Phone main lenses sit near 0.8; the
+    /// portrait crops that mismeasured (190.2 and 59.3 km/h against 164.9 and 155.0) calibrated to 0.30 and 0.41.
+    /// The same 0.58 ratio already marks a landscape court anchor as suspicious (CourtDetector).
+    /// </summary>
+    public const double MinPortraitFocalToLongSide = 0.58;
+
+    /// <summary>
+    /// Share of the contact-to-bounce (or net) time covered by tracked flight points; 1 when a bounce was tracked.
+    /// </summary>
+    public static double TrackedFlightFraction(ServeFitResult fit, TrackedServeTrajectory track)
+    {
+        if (track.PostBouncePoints.Count > 0 || track.BouncePixel is not null)
+            return 1.0;
+        if (track.FlightPoints.Count == 0)
+            return 0.0;
+        var end = fit.BounceTimeSeconds ?? (fit.FittedPathTimes is { Count: > 0 } t ? t[^1] : (double?)null);
+        if (end is not { } e || e <= fit.ContactTimeSeconds)
+            return 0.0;
+        return Math.Clamp((track.FlightPoints[^1].TimestampSeconds - fit.ContactTimeSeconds) / (e - fit.ContactTimeSeconds), 0.0, 1.0);
+    }
+
+    /// <summary>Why a portrait serve is withheld, or null when it passes (always null for landscape).</summary>
+    public static string? PortraitNotMeasuredReason(TrackedServeWindow tw, ServeFitResult fit)
+    {
+        if (!tw.Metadata.IsPortrait)
+            return null;
+        if (tw.RepresentativeCamera is { } cam
+            && cam.FocalLengthPx < MinPortraitFocalToLongSide * HomographySolver.FocalScalePx(cam.ImageWidth, cam.ImageHeight))
+            return "portrait video: the court calibration does not fit this view";
+        if (TrackedFlightFraction(fit, tw.FinalTrajectory) < MinPortraitFlightFraction)
+            return "portrait video: less than half the flight was tracked";
+        return null;
     }
 
     private static bool HasTrackedBounceBeyondNet(TrackedServeWindow window)

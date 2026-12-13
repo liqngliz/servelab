@@ -62,15 +62,21 @@ public sealed class FlightTruncationValidationTests(ITestOutputHelper output, Fu
 
         output.WriteLine($"Near-end serves: {index.Length}; untruncated fits giving cut times: {times.Count};" +
             $" accepted audio bounce: {groups.SelectMany(g => g).Count(w => w.Timing.AudioBounceAccepted)}");
-        output.WriteLine("case | flight pts (median) | measured | speed ±15% | >30% | ±8 km/h | in/fault | landing median adj (raw)");
+        output.WriteLine("case | flight pts (median) | tracked flight fraction (median, min) | measured | speed ±15% | >30% | ±8 km/h | in/fault | landing median adj (raw)");
         foreach (var (name, cut, keepAudio) in cases)
         {
             var measurements = new Dictionary<string, ServeMeasurement>(StringComparer.Ordinal);
             var pts = new List<int>();
+            var fractions = new List<double>();
             for (var g = 0; g < groups.Count; g++)
             {
                 var windows = cut is null ? groups[g] : groups[g].Select(tw => Truncate(tw, cut(tw), keepAudio)).ToList();
                 pts.AddRange(windows.Select(w => w.FinalTrajectory.FlightPoints.Count));
+                foreach (var w in windows)
+                {
+                    var (f, _) = ServeAnalysisPipeline.FitTrackedWindow(w);
+                    if (f.IsValid) fractions.Add(ServeAnalysisPipeline.TrackedFlightFraction(f, w.FinalTrajectory));
+                }
                 var res = ServeAnalysisPipeline.FinalizeSession(windows[0].Metadata, windows.Select(w => w.Serve).ToList(), windows);
                 for (var i = 0; i < ids[g].Count; i++)
                     measurements[ids[g][i]] = res.Measurements[i];
@@ -80,9 +86,11 @@ public sealed class FlightTruncationValidationTests(ITestOutputHelper output, Fu
                 referenceName: "serve_index.csv + label-audit/corrections.csv",
                 selectSpeed: Stage4EndToEndValidationTests.ReferenceComparisonSpeed);
             pts.Sort();
+            fractions.Sort();
+            var fr = fractions.Count > 0 ? $"{fractions[fractions.Count / 2]:F2}, {fractions[0]:F2}" : "-";
             var measured = measurements.Values.Count(m => m.SpeedKmh.HasValue);
             static string M(double? v) => v is { } x ? x.ToString("F2", CultureInfo.InvariantCulture) : "-";
-            output.WriteLine($"{name} | {pts[pts.Count / 2]} | {measured}/{index.Length} | {r.SpeedWithin15PctCount}/{r.SpeedEligibleCount}" +
+            output.WriteLine($"{name} | {pts[pts.Count / 2]} | {fr} | {measured}/{index.Length} | {r.SpeedWithin15PctCount}/{r.SpeedEligibleCount}" +
                 $" | {r.SpeedOver30PctCount} | {r.SpeedWithinToleranceCount}/{r.ComparableSpeedCount} | {r.InFaultAgreementCount}/{r.ComparableInFaultCount}" +
                 $" | {M(r.AdjustedMedianBounceErrorMeters)} m ({M(r.MedianBounceErrorMeters)} m, n={r.ComparableBounceCount})");
         }
