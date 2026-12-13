@@ -38,6 +38,18 @@ public static class QualityScorer
 {
     private const double BallDiameterM = 2.0 * PhysicsConstants.Radius; // 0.067 m
 
+    /// <summary>
+    /// Closest tested camera distance behind the near baseline (m): every validated recording sits 5.9-6.7 m back,
+    /// and the court detector already treats a camera nearer than this as suspicious (owner decision 13 Dec 2026:
+    /// film at a minimum distance instead of supporting close placement).
+    /// </summary>
+    public const double MinCameraDistanceBehindBaselineM = 4.5;
+
+    public const string CameraDistanceTip = "Put the tripod about 6 m behind the baseline, slightly off-centre.";
+
+    /// <summary>True when a calibrated camera stands closer to the near baseline than the tested minimum.</summary>
+    public static bool IsCameraTooClose(double cameraXMetres) => cameraXMetres > -MinCameraDistanceBehindBaselineM;
+
     public static string SpinCategory(double topspinRpm) => topspinRpm switch
     {
         < 600.0 => "Flat",
@@ -91,7 +103,7 @@ public static class QualityScorer
             {
                 score -= 18.0;
                 limitations.Add($"Ball is small at the net ({ballPxAtNet:F1} px).");
-                tips.Add("Place camera closer (1-4 m behind baseline) or avoid ultra-wide lens.");
+                tips.Add("Record at 1080p or higher and avoid the ultra-wide lens.");
             }
             else if (ballPxAtNet is < 5.5)
             {
@@ -102,14 +114,20 @@ public static class QualityScorer
             {
                 score -= 8.0;
                 limitations.Add($"Camera is far behind baseline ({-cam.Position.X:F1} m).");
-                tips.Add("Position tripod 1-4 m behind baseline, slightly off-centre.");
+                tips.Add(CameraDistanceTip);
+            }
+            else if (IsCameraTooClose(cam.Position.X))
+            {
+                score -= 15.0;
+                limitations.Add($"Camera is {Math.Max(0.0, -cam.Position.X):F1} m behind the baseline; closer than {MinCameraDistanceBehindBaselineM:F1} m is untested.");
+                tips.Add(CameraDistanceTip);
             }
 
             if (cam.Position.Z < 1.1 || cam.Position.Z > 3.8)
             {
                 score -= 8.0;
                 limitations.Add($"Camera height ({cam.Position.Z:F1} m) is outside ideal 1.2-3.5 m range.");
-                tips.Add("Mount camera on a tripod at 1.2-2.5 m behind the server.");
+                tips.Add("Raise the camera to 1.5-3 m on a tripod.");
             }
         }
         else

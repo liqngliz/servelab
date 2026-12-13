@@ -203,7 +203,7 @@ All steps run on the user's device (section 1): C# for logic, the JS layer for d
    - **Session-level calibration:** estimate the sound/picture offset, the read-out time, and optionally a lift-coefficient scale from all serves in the video together.
    - **Initial guess:** optionally a small ML model trained on simulator-generated synthetic serves, mapping 2D track → parameters. The physics fit stays the final answer: summary-feature or ML-only estimates were measured to be 2–6× worse.
 10. **Camera view: from behind the server (v1).** The filming guide (section 4) asks for this setup:
-    - **Position:** behind the server, 1–4 m behind the baseline (closer is better), slightly off-centre: no occlusion at contact, and sideways movement helps judge distance.
+    - **Position:** behind the server, about 6 m behind the baseline, slightly off-centre: no occlusion at contact, and sideways movement helps judge distance. Owner decision, 13 Dec 2026: a minimum distance instead of close placement. Every validated recording calibrates to 5.9–6.7 m behind the baseline (CalTennis N_2 and N_3 6.4 m; practice 6.1, rec-match 5.9–6.2, d1-match 6.7 m); nothing closer was tested, and the court detector treats a camera nearer than 4.5 m as suspicious. A calibrated camera nearer than 4.5 m gets a warning after analysis. The 1–4 m figures in section 6 are simulated precision, not validated.
     - **Height:** tripod at 1.2–1.7 m, or higher but still behind the server (stand, balcony, fence mount) up to about 3.5 m. Higher is as good or better up to about 2.5 m; above about 3.5 m launch-angle error grows again (section 6).
     - **Tripod:** a steady camera. Handheld video is still analysed (step 4) with lower confidence.
     - **Optional extras:** the ball's shadow on sunny days, the ball's size in pixels, and net-tape crossing.
@@ -225,7 +225,7 @@ All steps run on the user's device (section 1): C# for logic, the JS layer for d
 - **Video flow** (the user picks a video; nothing is uploaded):
   - **filming guide** with a diagram, shown before the user picks a video. It asks for:
     - 5–10 serves in a row, all the same serve (same type, aiming at the same target), for the Serve Lab starting values (owner decision, 10 Dec 2026);
-    - camera behind the server, 1–4 m behind the baseline, slightly off-centre;
+    - camera behind the server, about 6 m behind the baseline, slightly off-centre (step 10);
     - a tripod at 1.2–1.7 m, or higher behind the server (stand, balcony, fence mount) up to about 3.5 m;
     - the server, the near court and the far service boxes in frame (section 3, step 10);
   - "check my clip" pre-flight: the codec decodes in this browser, device capability check (if WebGPU is unavailable or the device is slow, advise short clips of a few serves or a desktop browser before processing a long video), the camera is behind the server, the court is found, the ball is visible, the serve is fully in frame;

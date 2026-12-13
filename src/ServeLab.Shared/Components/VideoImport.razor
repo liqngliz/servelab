@@ -1,5 +1,6 @@
 @using System.Diagnostics
 @using ServeLab.Core.Detection
+@using ServeLab.Core.Analysis
 @using ServeLab.Shared.Media
 @implements IDisposable
 @inject IMediaFileOpener Opener
@@ -35,6 +36,21 @@
 </section>
 
 @code {
+    /// <summary>
+    /// Warning when the court calibration puts the camera closer to the near baseline than the tested minimum
+    /// (median over near-end serves with a calibrated camera). Null when no camera or far enough.
+    /// </summary>
+    public static string? TooCloseCameraNote(VideoAnalysisResult result)
+    {
+        var xs = result.Measurements
+            .Where(m => m.Serve.ServerEnd == CourtEnd.Near && m.Overlay?.Camera is not null)
+            .Select(m => m.Overlay!.Camera!.X)
+            .ToList();
+        if (ServeSetSeeds.Median(xs) is not { } x || !QualityScorer.IsCameraTooClose(x))
+            return null;
+        return $"The camera looks about {Math.Max(0.0, -x):F1} m behind the baseline. Results are only tested with the camera about 6 m back: move it back for reliable numbers.";
+    }
+
     // Clips up to this length are analysed as one serve; longer videos go through serve detection.
     private const double SingleServeMaxSeconds = 12.0;
     private const int SignatureFrameWidth = 640;
@@ -55,7 +71,7 @@
     private DeviceCheck? _deviceCheck;
     private VideoAnalysisResult? _result;
     private double _fraction;
-    private string _status = "Film 5 to 10 serves from behind the baseline you serve from, then pick the video.";
+    private string _status = "Film 5 to 10 serves with the camera about 6 m behind the baseline you serve from, then pick the video.";
 
     private async Task RunAsync()
     {
@@ -112,6 +128,8 @@
                 0 => "No serve from the near baseline was measured. Film from behind the baseline you serve from, with the whole court in view.",
                 _ => $"Measured {measured} serve{(measured == 1 ? "" : "s")} in {sw.Elapsed.TotalSeconds:F0} s."
             };
+            if (TooCloseCameraNote(result) is { } note)
+                _status += " " + note;
             _result = result;
             await OnAnalysed.InvokeAsync(result);
         }

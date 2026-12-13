@@ -127,3 +127,24 @@ public sealed class FitLimitTests
         BounceFromNetM: 5, BounceFromCentreM: 1, NetClearanceM: 0.3, IsNetFault: false, IsIn: true, CallDetail: "T",
         ReprojectionRmsPx: 1, InlierCount: 20, Iterations: 10, FittedPathWorld: []);
 }
+
+public sealed class CameraDistanceTests
+{
+    [Theory]
+    [InlineData(-6.4, false)]
+    [InlineData(-5.9, false)]
+    [InlineData(-4.5, false)]
+    [InlineData(-3.0, true)]
+    [InlineData(-1.0, true)]
+    public void IsCameraTooClose_UsesTheTestedMinimum(double cameraX, bool tooClose) =>
+        Assert.Equal(tooClose, ServeLab.Core.Analysis.QualityScorer.IsCameraTooClose(cameraX));
+
+    [Fact]
+    public void QualityScore_FlagsACloseCamera()
+    {
+        var cam = ServeLab.Core.Calibration.CameraModel.FromLookAt(1920, 1080, 1700, new(-2.5, -0.5, 1.6), new(12, 0, 0));
+        var q = ServeLab.Core.Analysis.QualityScorer.Score(new(1920, 1080, 60, cam, 1.0, false, 0.9, 0.5, 0.5, 300));
+        Assert.Contains(q.Limitations, l => l.Contains("untested"));
+        Assert.Contains(ServeLab.Core.Analysis.QualityScorer.CameraDistanceTip, q.FilmingTips);
+    }
+}
