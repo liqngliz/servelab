@@ -77,7 +77,7 @@ public sealed class CourtDetector(
         var anchor = await CalibrateAsync(frames[0], cancellationToken);
         var scaleTol = frames[0].Width / 1280.0;
         var suspiciousAnchor = anchor.Camera is null ||
-                               anchor.Camera.FocalLengthPx < frames[0].Width * 0.58 ||
+                               anchor.Camera.FocalLengthPx < HomographySolver.FocalScalePx(frames[0].Width, frames[0].Height) * 0.58 ||
                                anchor.Camera.Position.X > -4.5;
         if (frames.Count >= 3 && (!anchor.IsValid || anchor.DetectedGroundLines < 7 || anchor.ReprojectionResidualPx > 2.0 * scaleTol || suspiciousAnchor))
         {
@@ -128,7 +128,7 @@ public sealed class CourtDetector(
                     var neighbors = validCams.Count(o =>
                         Math.Abs(o.Camera!.FocalLengthPx - c.Camera!.FocalLengthPx) <= c.Camera!.FocalLengthPx * 0.10 &&
                         (o.Camera!.Position - c.Camera!.Position).Length() <= 1.2);
-                    var plausibleF = c.Camera!.FocalLengthPx >= frames[0].Width * 0.55 ? 2.0 : -3.0;
+                    var plausibleF = c.Camera!.FocalLengthPx >= HomographySolver.FocalScalePx(frames[0].Width, frames[0].Height) * 0.55 ? 2.0 : -3.0;
                     return neighbors * 3.0 + plausibleF - c.GroundResidualPx * 1.5;
                 })
                 .First();
@@ -157,7 +157,7 @@ public sealed class CourtDetector(
         if (!cur.IsValid) return true;
         static double Score(CourtCalibration c)
         {
-            var plausible = c.Camera is { } cam && cam.FocalLengthPx >= cam.ImageWidth * 0.58 && cam.Position.X <= -4.5 ? 4.0 : -4.0;
+            var plausible = c.Camera is { } cam && cam.FocalLengthPx >= HomographySolver.FocalScalePx(cam.ImageWidth, cam.ImageHeight) * 0.58 && cam.Position.X <= -4.5 ? 4.0 : -4.0;
             return c.DetectedGroundLines * 2.0 - c.ReprojectionResidualPx * 2.5 - (c.NetResidualPx ?? 8.0) + plausible;
         }
         return Score(cand) > Score(cur);

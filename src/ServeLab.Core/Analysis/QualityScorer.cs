@@ -47,6 +47,15 @@ public static class QualityScorer
 
     public const string CameraDistanceTip = "Put the tripod about 6 m behind the baseline, slightly off-centre.";
 
+    /// <summary>
+    /// Supported camera height range (m). Owner decision 14 Dec 2026: valid from 1.2 m. Validated footage spans 1.5-2.9 m;
+    /// 1.2 m rests on the reference/camera_heights.py simulation (HANDOFF.md section 6), not on footage.
+    /// </summary>
+    public const double MinCameraHeightM = 1.2;
+    public const double MaxCameraHeightM = 3.8;
+
+    public const string CameraHeightTip = "Put the camera 1.2-3 m high on a tripod.";
+
     /// <summary>True when a calibrated camera stands closer to the near baseline than the tested minimum.</summary>
     public static bool IsCameraTooClose(double cameraXMetres) => cameraXMetres > -MinCameraDistanceBehindBaselineM;
 
@@ -123,11 +132,11 @@ public static class QualityScorer
                 tips.Add(CameraDistanceTip);
             }
 
-            if (cam.Position.Z < 1.1 || cam.Position.Z > 3.8)
+            if (cam.Position.Z < MinCameraHeightM || cam.Position.Z > MaxCameraHeightM)
             {
                 score -= 8.0;
-                limitations.Add($"Camera height ({cam.Position.Z:F1} m) is outside ideal 1.2-3.5 m range.");
-                tips.Add("Raise the camera to 1.5-3 m on a tripod.");
+                limitations.Add($"Camera height ({cam.Position.Z:F1} m) is outside the supported {MinCameraHeightM:F1}-{MaxCameraHeightM:F1} m range.");
+                tips.Add(CameraHeightTip);
             }
         }
         else

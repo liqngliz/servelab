@@ -128,6 +128,7 @@ public static class HomographySolver
         double h1y = h[3] - cy * h[6], h2y = h[4] - cy * h[7], h3y = h[5] - cy * h[8];
         double h1z = h[6],             h2z = h[7],             h3z = h[8];
 
+        var fScale = FocalScalePx(imageWidth, imageHeight);
         double f;
         if (focalLengthHintPx is > 100.0)
         {
@@ -135,11 +136,11 @@ public static class HomographySolver
         }
         else
         {
-            var f2 = EstimateFocalLengthSquared(h1x, h1y, h1z, h2x, h2y, h2z, imageWidth);
+            var f2 = EstimateFocalLengthSquared(h1x, h1y, h1z, h2x, h2y, h2z, fScale);
             if (!f2.HasValue || f2.Value <= 0)
-                f = imageWidth * 0.85; // Fallback ~60 deg horizontal FOV before LM refinement
+                f = fScale * 0.85; // Fallback ~60 deg FOV across the long side before LM refinement
             else
-                f = Math.Clamp(Math.Sqrt(f2.Value), imageWidth * 0.35, imageWidth * 3.0);
+                f = Math.Clamp(Math.Sqrt(f2.Value), fScale * 0.35, fScale * 3.0);
         }
 
         return DecomposeWithKnownFocalLength(h1x, h1y, h1z, h2x, h2y, h2z, h3x, h3y, h3z, f, imageWidth, imageHeight);
@@ -172,9 +173,10 @@ public static class HomographySolver
         var bestErr = double.PositiveInfinity;
 
         // Coarse log-grid scan + golden-section refinement on f.
-        var logLo = Math.Log(imageWidth * 0.40);
-        var logHi = Math.Log(imageWidth * 2.40);
-        var bestLogF = Math.Log(init?.FocalLengthPx ?? imageWidth * 0.85);
+        var fScale = FocalScalePx(imageWidth, imageHeight);
+        var logLo = Math.Log(fScale * 0.40);
+        var logHi = Math.Log(fScale * 2.40);
+        var bestLogF = Math.Log(init?.FocalLengthPx ?? fScale * 0.85);
 
         const int gridSteps = 48;
         for (var i = 0; i <= gridSteps; i++)
@@ -327,7 +329,7 @@ public static class HomographySolver
 
             // Clamp focal length and height to physical bounds.
             trial[2] = Math.Clamp(trial[2], 0.3, 30.0);
-            trial[6] = Math.Clamp(trial[6], Math.Log(initial.ImageWidth * 0.30), Math.Log(initial.ImageWidth * 3.0));
+            trial[6] = Math.Clamp(trial[6], Math.Log(FocalScalePx(initial.ImageWidth, initial.ImageHeight) * 0.30), Math.Log(FocalScalePx(initial.ImageWidth, initial.ImageHeight) * 3.0));
             if (optimizeRadialDistortion)
                 trial[7] = Math.Clamp(trial[7], -0.45, 0.45);
 
@@ -458,13 +460,19 @@ public static class HomographySolver
         return count > 0 ? Math.Sqrt(sumSq / count) : double.NaN;
     }
 
+    /// <summary>
+    /// Scale for focal-length bounds: the long image side. A phone lens has the same focal length in pixels whichever way
+    /// the phone is held, so bounds tied to width alone are too low for portrait video. Equals width for landscape.
+    /// </summary>
+    public static int FocalScalePx(int imageWidth, int imageHeight) => Math.Max(imageWidth, imageHeight);
+
     private static double? EstimateFocalLengthSquared(
         double h1x, double h1y, double h1z,
         double h2x, double h2y, double h2z,
-        int imageWidth)
+        int fScale)
     {
-        var minF2 = imageWidth * 0.35 * (imageWidth * 0.35);
-        var maxF2 = imageWidth * 3.0 * (imageWidth * 3.0);
+        var minF2 = fScale * 0.35 * (fScale * 0.35);
+        var maxF2 = fScale * 3.0 * (fScale * 3.0);
 
         // Constraint 1 (equal norm ||r1|| == ||r2||): well-conditioned in back-view tennis because h1z is large while h2z ~ 0.
         var denNorm = h1z * h1z - h2z * h2z;

@@ -147,4 +147,21 @@ public sealed class CameraDistanceTests
         Assert.Contains(q.Limitations, l => l.Contains("untested"));
         Assert.Contains(ServeLab.Core.Analysis.QualityScorer.CameraDistanceTip, q.FilmingTips);
     }
+
+    [Theory]
+    [InlineData(1.2, false)]
+    [InlineData(1.52, false)]
+    [InlineData(1.1, true)]
+    public void QualityScore_SupportsCameraHeightFrom1Point2Metres(double heightM, bool flagged)
+    {
+        var cam = ServeLab.Core.Calibration.CameraModel.FromLookAt(1920, 1080, 1700, new(-6.0, -0.5, heightM), new(12, 0, 0));
+        var q = ServeLab.Core.Analysis.QualityScorer.Score(new(1920, 1080, 60, cam, 1.0, false, 0.9, 0.5, 0.5, 300));
+        Assert.Equal(flagged, q.FilmingTips.Contains(ServeLab.Core.Analysis.QualityScorer.CameraHeightTip));
+    }
+
+    [Theory]
+    [InlineData(1280, 720, 1280)]
+    [InlineData(720, 1280, 1280)]
+    public void FocalScale_IsTheLongSide(int w, int h, int expected) =>
+        Assert.Equal(expected, ServeLab.Core.Calibration.HomographySolver.FocalScalePx(w, h));
 }
