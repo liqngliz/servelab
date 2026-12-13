@@ -205,7 +205,26 @@ All steps run on the user's device (section 1): C# for logic, the JS layer for d
 10. **Camera view: from behind the server (v1).** The filming guide (section 4) asks for this setup:
     - **Position:** behind the server, about 6 m behind the baseline, slightly off-centre: no occlusion at contact, and sideways movement helps judge distance. Owner decision, 13 Dec 2026: a minimum distance instead of close placement. Every validated recording calibrates to 5.9–6.7 m behind the baseline (CalTennis N_2 and N_3 6.4 m; practice 6.1, rec-match 5.9–6.2, d1-match 6.7 m); nothing closer was tested, and the court detector treats a camera nearer than 4.5 m as suspicious. A calibrated camera nearer than 4.5 m gets a warning after analysis. The 1–4 m figures in section 6 are simulated precision, not validated.
     - **Height:** tripod at 1.2–3 m (stand, balcony or fence mount for the upper end). Owner decision, 14 Dec 2026: valid from 1.2 m. Validated footage spans 1.5–2.9 m; 1.2 m rests on the section 6 simulation (±5.5 vs ±5.3 km/h at 1.5 m, 4 m back). The quality score flags a calibrated camera below 1.2 m or above 3.8 m. Above about 3.5 m launch-angle error grows again (section 6).
-    - **Orientation:** landscape only. Check of 14 Dec 2026 (practice serves 05 and 13 cropped to a 720×1280 portrait frame, same focal length, with and without rotation metadata): no calibration on any of the four. From 6 m back a portrait frame spans about 4.4 m at the near baseline, so the near corners and both near sidelines are out of view; the near corners need about 15 m. Before the fix the calibration returned f 216 px at 2.2 m (true 1013 px at 6.1 m) and speeds of 48–165 km/h for serves measured at 155–165 km/h. Focal bounds now scale with the long image side (`HomographySolver.FocalScalePx`, unchanged for landscape), so portrait video gets no calibration instead of a wrong one, and the upload status asks for landscape. Supporting portrait needs a calibration from the far half, the net, the centre line and a near-baseline segment.
+    - **Orientation:** landscape only; detected from the stored size and rotation (`VideoMetadata.IsPortrait`, `DisplayWidth`, `DisplayHeight`, 14 Dec 2026). Size-scaled thresholds (disputed-camera check, quality score, bounce rebound) use the display size, so a phone's sideways-stored portrait file and an upright one get the same thresholds. Portrait check of 14 Dec 2026 on practice serves 05 and 13 (impact km/h; landscape 164.9 / 155.0):
+
+      | Portrait framing | Serve 05 | Serve 13 | Fitted focal (true ~1013 px) |
+      |---|---|---|---|
+      | 720-wide crop at x 220, padded to 720×1280 | none | none | no calibration |
+      | 720-wide crop at x 280, padded to 720×1280 | 190.2, fault/long | 59.3, fault/short | 384 px = 0.30 × long side (solver floor) |
+      | 404×720 crop | no serve found | 161.0, fault/long | 292 px |
+
+      From 6 m back a portrait frame spans about 4.4 m at the near baseline, so the near corners and near sidelines are out of view; the near corners need about 15 m. Focal bounds scale with the long image side (`HomographySolver.FocalScalePx`, unchanged for landscape). Automatic calibration still accepts a focal length at the solver floor, so portrait video can still seed the lab with wrong numbers; the upload status asks for landscape. A five-landmark manual calibration recovered 161.3 / 152.4 km/h on the x 280 crop (`serve-app-handoff/SERVE_LAB_HANDOFF.md`).
+    - **Bounce must be in view.** Flight truncation check of 14 Dec 2026 (`FlightTruncationValidationTests`, 72 near-end serves, each flight cut and every visual bounce cue removed, then refit; 5 of the 72 had an accepted audio bounce, and keeping or dropping it gave identical results):
+
+      | Flight kept | Flight points (median) | Speed ±15% | Errors >30% | In/fault | Landing median (adj) |
+      |---|---|---|---|---|---|
+      | All, bounce cues kept (baseline) | 20 | 57/70 | 0 | 67/72 | 0.60 m |
+      | All, no bounce cues | 20 | 40/70 | 2 | 39/70 | 1.44 m |
+      | 50% of contact-to-bounce time | 9 | 34/70 | 9 | 44/71 | 1.91 m |
+      | To the net | 11 | 29/70 | 9 | 30/57 | 3.32 m |
+      | 30% | 4 | 11/70 | 29 | 15/54 | 6.06 m |
+
+      The fitted path to the known court plane does not replace an observed bounce: without bounce cues in/fault is near chance. "To the net" measured 57/72 against 71/72 at 50%; we do not know why. In a portrait frame from 6 m and 1.5 m the contact-to-bounce flight stays inside the WASB first pass (middle 720 of 1280 rows, about ±20°); the toss apex is at the edge.
     - **Tripod:** a steady camera. Handheld video is still analysed (step 4) with lower confidence.
     - **Optional extras:** the ball's shadow on sunny days, the ball's size in pixels, and net-tape crossing.
     - **Side-on view:** not requested, supported or validated in v1 (no test data). Its precision is in section 6 for a later version.

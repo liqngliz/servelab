@@ -54,7 +54,7 @@ public sealed class FramingRobustnessTests(ITestOutputHelper output)
                     $" | seed: {(seed is null ? "none" : $"{F(seed.SpeedKmh)} km/h, spin {F(seed.TotalSpinRpm, "F0")}")}");
                 var cam = m.Overlay?.Camera;
                 output.WriteLine($"  camera: {(cam is null ? "none" : $"x {F(cam.X, "F2")} y {F(cam.Y, "F2")} z {F(cam.Z, "F2")} m, f {F(cam.FocalLengthPx, "F0")} px")}" +
-                    $" | frame {result.Metadata.Width}x{result.Metadata.Height} rot {result.Metadata.RotationDegrees}");
+                    $" | stored {result.Metadata.Width}x{result.Metadata.Height} rot {result.Metadata.RotationDegrees} -> {(result.Metadata.IsPortrait ? "portrait" : "landscape")} {result.Metadata.DisplayWidth}x{result.Metadata.DisplayHeight}");
             }
         }
     }

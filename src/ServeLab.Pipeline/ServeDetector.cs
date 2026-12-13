@@ -65,8 +65,8 @@ public sealed class ServeDetector(
         var signatures = new List<FrameSignature>();
         var framePoses = new List<FramePose>();
         var batch = new List<VideoFrame>(Pass1BatchSize);
-        var displayWidth = meta.Width;
-        var displayHeight = meta.Height;
+        var displayWidth = meta.DisplayWidth;
+        var displayHeight = meta.DisplayHeight;
         var lastTimestamp = meta.DurationSeconds;
 
         await foreach (var frame in video.ReadFramesAsync(targetFps: Pass1Fps, cancellationToken: cancellationToken))

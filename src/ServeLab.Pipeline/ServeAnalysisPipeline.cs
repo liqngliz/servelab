@@ -145,7 +145,7 @@ public sealed class ServeAnalysisPipeline(
             ? windows.Select(tw => FitTrackedWindow(tw, sessionReadout, surf)).ToList()
             : firstPassFits;
 
-        var disputed = FindDisputedCameras(windows.Select(w => (w.RepresentativeCamera, w.CourtCalibration.MedianReprojectionResidualPx)).ToList(), metadata.Width);
+        var disputed = FindDisputedCameras(windows.Select(w => (w.RepresentativeCamera, w.CourtCalibration.MedianReprojectionResidualPx)).ToList(), metadata.DisplayWidth);
         var measurements = finalFits
             .Select((x, i) => disputed.Contains(i) ? x.Measurement with { CameraDisputed = true } : x.Measurement)
             .ToList();
@@ -194,8 +194,8 @@ public sealed class ServeAnalysisPipeline(
         var audBncRate = windows.Count > 0 ? (double)windows.Count(w => w.Timing.AudioBounceAccepted) / windows.Count : 0.0;
 
         var quality = QualityScorer.Score(new UploadQualityInput(
-            Width: metadata.Width,
-            Height: metadata.Height,
+            Width: metadata.DisplayWidth,
+            Height: metadata.DisplayHeight,
             NominalFps: metadata.NominalFps,
             RepresentativeCamera: repCam,
             MedianCalibrationResidualPx: medCalRes,
@@ -351,7 +351,7 @@ public sealed class ServeAnalysisPipeline(
         var p0 = track.PostBouncePoints[0];
         var pLast = track.PostBouncePoints[Math.Min(3, track.PostBouncePoints.Count - 1)];
         var dt = pLast.TimestampSeconds - p0.TimestampSeconds;
-        if (dt <= 0.008 || (pLast.Y - p0.Y) / dt > -window.Metadata.Height * 0.04)
+        if (dt <= 0.008 || (pLast.Y - p0.Y) / dt > -window.Metadata.DisplayHeight * 0.04)
             return false;
 
         return track.VisualBounceSeconds is { } bSec && bSec - track.VisualContactSeconds >= 0.24;
@@ -476,7 +476,7 @@ public sealed class ServeAnalysisPipeline(
             var isFar = w.Serve.ServerEnd == CourtEnd.Far;
             var postDropsDownward = newTraj.PostBouncePoints.Count >= 3 &&
                 newTraj.PostBouncePoints[Math.Min(3, newTraj.PostBouncePoints.Count - 1)].Y >
-                newTraj.PostBouncePoints[0].Y + 6.0 * (w.Metadata.Height / 720.0);
+                newTraj.PostBouncePoints[0].Y + 6.0 * (w.Metadata.DisplayHeight / 720.0);
             if (newTraj.BouncePixel is { } bp && (!newTraj.NetFaultLikely || (repBad && !postDropsDownward)) &&
                 newRep.UnprojectToPlaneZ(bp.U, bp.V, PhysicsConstants.Radius) is { } bw &&
                 bw.X >= -6.0 && bw.X <= 30.0 && Math.Abs(bw.Y) <= 10.0)

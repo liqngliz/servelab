@@ -536,7 +536,7 @@ public sealed class Stage4EndToEndValidationTests(ITestOutputHelper output, Full
 
     // 50/50 travel/end-of-flight blend (~0.77x impact) for court bounces; net-impact end speed (~0.80x impact)
     // for net faults so every serve produces a comparable speed (10 Dec 2026 rule: missing speed counts as a miss).
-    private static double? ReferenceComparisonSpeed(ServeMeasurement measurement) =>
+    internal static double? ReferenceComparisonSpeed(ServeMeasurement measurement) =>
         measurement.FlightAverageSpeedKmh is { } travel && measurement.FlightEndSpeedKmh is { } endSpeed
             ? (travel + endSpeed) / 2.0
             : measurement.IsNetFault && measurement.FlightEndSpeedKmh is { } netEnd

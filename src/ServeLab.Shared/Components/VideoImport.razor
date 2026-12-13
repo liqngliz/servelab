@@ -55,7 +55,7 @@
     /// Warning for portrait video (display height above width, rotation applied). From 6 m back a portrait frame spans
     /// about 4.4 m at the near baseline, so the court corners the calibration needs are out of view (14 Dec 2026 check).
     /// </summary>
-    public static string? PortraitNote(int displayWidth, int displayHeight) => displayHeight > displayWidth
+    public static string? PortraitNote(VideoMetadata metadata) => metadata.IsPortrait
         ? "This video is portrait. The court calibration needs the whole court, which only fits with the phone held sideways: film in landscape."
         : null;
 
@@ -138,7 +138,7 @@
             };
             if (TooCloseCameraNote(result) is { } note)
                 _status += " " + note;
-            if (PortraitNote(session.Info.DisplayWidth, session.Info.DisplayHeight) is { } portrait)
+            if (PortraitNote(result.Metadata) is { } portrait)
                 _status += " " + portrait;
             _result = result;
             await OnAnalysed.InvokeAsync(result);

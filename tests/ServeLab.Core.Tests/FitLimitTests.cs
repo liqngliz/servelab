@@ -164,4 +164,17 @@ public sealed class CameraDistanceTests
     [InlineData(720, 1280, 1280)]
     public void FocalScale_IsTheLongSide(int w, int h, int expected) =>
         Assert.Equal(expected, ServeLab.Core.Calibration.HomographySolver.FocalScalePx(w, h));
+
+    [Theory]
+    [InlineData(1280, 720, 0, 1280, 720, false)]   // landscape
+    [InlineData(720, 1280, 0, 720, 1280, true)]    // portrait stored upright
+    [InlineData(1280, 720, 90, 720, 1280, true)]   // phone portrait: stored sideways, display matrix 90
+    [InlineData(1280, 720, -90, 720, 1280, true)]
+    [InlineData(720, 1280, 90, 1280, 720, false)]  // the Rotated validation preset: landscape after rotation
+    [InlineData(1280, 720, 180, 1280, 720, false)]
+    public void VideoMetadata_DetectsOrientationFromStoredSizeAndRotation(int w, int h, int rot, int dw, int dh, bool portrait)
+    {
+        var m = new ServeLab.Pipeline.VideoMetadata("t", w, h, 30, 3, "h264", rot, 0, 0, true);
+        Assert.Equal((dw, dh, portrait), (m.DisplayWidth, m.DisplayHeight, m.IsPortrait));
+    }
 }

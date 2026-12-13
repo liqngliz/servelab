@@ -133,7 +133,7 @@
             var report = new
             {
                 userAgent = _userAgent,
-                video = new { r.Metadata.Width, r.Metadata.Height, fps = Math.Round(r.Metadata.NominalFps, 2), duration = Math.Round(r.Metadata.DurationSeconds, 2), codec = r.Metadata.VideoCodec },
+                video = new { Width = r.Metadata.DisplayWidth, Height = r.Metadata.DisplayHeight, r.Metadata.RotationDegrees, portrait = r.Metadata.IsPortrait, fps = Math.Round(r.Metadata.NominalFps, 2), duration = Math.Round(r.Metadata.DurationSeconds, 2), codec = r.Metadata.VideoCodec },
                 device = Device,
                 quality = r.Quality?.Score,
                 serves = r.Measurements.Select(m => new
@@ -194,8 +194,8 @@
         get
         {
             var o = _selected >= 0 ? Result?.Measurements[_selected].Overlay : null;
-            var w = o?.ImageWidth ?? Result?.Metadata.Width ?? 16;
-            var h = o?.ImageHeight ?? Result?.Metadata.Height ?? 9;
+            var w = o?.ImageWidth ?? Result?.Metadata.DisplayWidth ?? 16;
+            var h = o?.ImageHeight ?? Result?.Metadata.DisplayHeight ?? 9;
             return $"{w} / {Math.Max(1, h)}";
         }
     }
@@ -276,8 +276,8 @@
     // Plain arrays for JS: lines as [x0, y0, x1, y1, ...], points as [t, x, y].
     private static object ToJs(ServeOverlay? o, VideoMetadata meta) => new
     {
-        width = o?.ImageWidth ?? meta.Width,
-        height = o?.ImageHeight ?? meta.Height,
+        width = o?.ImageWidth ?? meta.DisplayWidth,
+        height = o?.ImageHeight ?? meta.DisplayHeight,
         lines = o?.CourtLines.Select(l => l.Points.SelectMany(p => new[] { p.X, p.Y }).ToArray()).ToArray() ?? [],
         ball = o?.Ball.Select(p => new[] { p.T, p.X, p.Y }).ToArray() ?? [],
         path = o?.FittedPath.Select(p => new[] { p.T, p.X, p.Y }).ToArray() ?? [],

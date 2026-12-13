@@ -37,7 +37,19 @@ public sealed record VideoMetadata(
     int AudioSampleRateHz,
     int AudioChannels,
     bool IsCodecSupported,
-    string? UnsupportedReason = null);
+    string? UnsupportedReason = null)
+{
+    private bool Rotated90 => Math.Abs(RotationDegrees) % 180 == 90;
+
+    /// <summary>Upright frame width: Width and Height are the stored (coded) size; decoders apply the rotation.</summary>
+    public int DisplayWidth => Rotated90 ? Height : Width;
+
+    /// <summary>Upright frame height.</summary>
+    public int DisplayHeight => Rotated90 ? Width : Height;
+
+    /// <summary>Orientation as the player sees it, from the stored size and rotation.</summary>
+    public bool IsPortrait => DisplayHeight > DisplayWidth;
+}
 
 /// <param name="Width">Display width: the pixel space of every coordinate derived from this frame.</param>
 /// <param name="Height">Display height.</param>

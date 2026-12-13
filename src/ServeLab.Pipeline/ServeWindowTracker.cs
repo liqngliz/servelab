@@ -98,8 +98,8 @@ public sealed class ServeWindowTracker(
         var courtSampleFrames = new List<VideoFrame>();
         var pass1RawDetections = new List<BallDetection>();
 
-        var width = meta.Width;
-        var height = meta.Height;
+        var width = meta.DisplayWidth;
+        var height = meta.DisplayHeight;
         // Trim pose and court sampling to avoid redundant inference on steady cameras:
         // consistent ~5 fps pose (within contact window when knownServe is set), ~4 fps court (densified if handheld).
         var nomFps = Math.Max(24.0, meta.NominalFps);

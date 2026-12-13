@@ -12,8 +12,8 @@ public static class ServeOverlayBuilder
     public static ServeOverlay Build(TrackedServeWindow tw, ServeFitResult? fit)
     {
         var camera = tw.RepresentativeCamera;
-        var width = camera?.ImageWidth ?? tw.Metadata.Width;
-        var height = camera?.ImageHeight ?? tw.Metadata.Height;
+        var width = camera?.ImageWidth ?? tw.Metadata.DisplayWidth;
+        var height = camera?.ImageHeight ?? tw.Metadata.DisplayHeight;
 
         var traj = tw.FinalTrajectory;
         var ball = traj.TossPoints.Concat(traj.FlightPoints).Concat(traj.PostBouncePoints)
