@@ -150,6 +150,27 @@
         }
     }
 
+    // On load: a crumb left by a killed tab is shown straight away, before the next analysis.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            _media ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/mediaInterop.js");
+            if (await _media.InvokeAsync<string?>("lastCrumb") is { } crumb)
+            {
+                var stage = crumb.StartsWith("analysis:", StringComparison.Ordinal) ? crumb["analysis:".Length..]
+                    : crumb.StartsWith("audio", StringComparison.Ordinal) ? "reading the sound" : crumb;
+                _status = $"The last analysis on this device stopped while {stage} (the browser ran out of memory). " +
+                          "Pick the video again: the next analysis avoids that step.";
+                StateHasChanged();
+            }
+        }
+        catch (JSException)
+        {
+        }
+    }
+
     private async Task CrumbAsync(string? name)
     {
         if (name == _lastCrumb) return;

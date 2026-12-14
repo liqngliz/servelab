@@ -9,7 +9,12 @@ ort.env.wasm.numThreads = 1;
 ort.env.wasm.simd = true;
 
 const HEADER_CHUNK = 1 << 20;
+const MAX_ANALYSIS_LONG_SIDE = 1920;
 const FEED_AHEAD = 24;
+// Decoded frames a read may hold before they reach its queue (converting to RGBA) plus the queue itself. Without this
+// cap a fast hardware decoder outruns the JS conversion: WebKit grew to 2.9 GB on a 1080p60 video and Safari on
+// iPhone killed the tab (14 Dec 2026). Chrome hid it by stalling decoder output when many frames are open.
+const MAX_BUFFERED_FRAMES = 8;
 
 let file = null;
 let mp4 = null;
@@ -153,16 +158,23 @@ async function openFile(f) {
     // Fragmented files report 0 in the header; fall back to the end of the last frame.
     const durationSeconds = headerSeconds > 0 ? headerSeconds : samplesEndSeconds;
     const rot90 = Math.abs(video.rotation) % 180 === 90;
-    video.displayWidth = rot90 ? config.codedHeight : config.codedWidth;
-    video.displayHeight = rot90 ? config.codedWidth : config.codedHeight;
+    // Analysis size: the long side capped at MAX_ANALYSIS_LONG_SIDE. Every frame read is scaled to it, so a 4K video
+    // is analysed like the validated 1080p case at a quarter of the memory per frame (Safari on iPhone killed tabs).
+    video.analysisScale = Math.min(1, MAX_ANALYSIS_LONG_SIDE / Math.max(1, config.codedWidth, config.codedHeight));
+    const codedW = Math.round(config.codedWidth * video.analysisScale);
+    const codedH = Math.round(config.codedHeight * video.analysisScale);
+    video.displayWidth = rot90 ? codedH : codedW;
+    video.displayHeight = rot90 ? codedW : codedH;
     return {
         supported,
         error: supported ? null : `Video codec ${vt.codec} cannot be decoded by this browser.`,
         codec: vt.codec,
-        width: config.codedWidth,
-        height: config.codedHeight,
-        displayWidth: rot90 ? config.codedHeight : config.codedWidth,
-        displayHeight: rot90 ? config.codedWidth : config.codedHeight,
+        width: codedW,
+        height: codedH,
+        displayWidth: video.displayWidth,
+        displayHeight: video.displayHeight,
+        sourceWidth: config.codedWidth,
+        sourceHeight: config.codedHeight,
         rotationDegrees: video.rotation,
         frameCount: n,
         nominalFps: n > 1 && lastUs > firstUs ? ((n - 1) * 1e6) / (lastUs - firstUs) : 0,
@@ -254,6 +266,39 @@ function indicesAt(ptsList) {
     return [...new Set(wanted)].sort((a, b) => video.ptsUs[a] - video.ptsUs[b]);
 }
 
+// Decode start for a read: the last sync sample at or before the first wanted sample (decode order) that is also shown
+// no later than the earliest wanted frame. HEVC open-GOP streams (iPhone exports) put leading pictures after a CRA
+// sync sample in decode order but before it on screen; they reference the previous group and the decoder drops them
+// when decoding starts at that CRA (14 Dec 2026: every read lost its first frame, "Only 0/10 ball passes ran").
+// HEVC RASL pictures (NAL types 8, 9) after a CRA start reference frames before it. Chrome drops them; WebKit and
+// Safari fail the whole decode ("Decoder failure", 14 Dec 2026, iPhone HEVC exported by the other app: only the first
+// frame is IDR, every later key frame is a CRA). They are never wanted: startKey begins at or before the first
+// wanted frame on screen. H.264 and other codecs: nothing is skipped.
+const HEVC = () => String(video.track.codec).startsWith('hvc1') || String(video.track.codec).startsWith('hev1');
+function hevcLengthSize() {
+    const d = video.description;
+    return d && d.length > 21 ? (d[21] & 3) + 1 : 4;
+}
+function isSkippedLeading(data) {
+    if (!HEVC()) return false;
+    const ls = hevcLengthSize();
+    let i = 0;
+    while (i + ls < data.length) {
+        let n = 0;
+        for (let k = 0; k < ls; k++) n = n * 256 + data[i + k];
+        const type = (data[i + ls] >> 1) & 0x3f;
+        if (type < 32) return type === 8 || type === 9; // first VCL NAL decides
+        i += ls + n;
+    }
+    return false;
+}
+
+function startKey(firstDecodeIndex, firstPtsUs) {
+    let key = firstDecodeIndex;
+    while (key > 0 && !(video.samples[key].is_sync && video.ptsUs[key] <= firstPtsUs)) key--;
+    return key;
+}
+
 function createRead(wanted, maxWidth) {
     const id = nextReadId++;
     const rs = {
@@ -263,7 +308,10 @@ function createRead(wanted, maxWidth) {
         queue: [],
         error: null,
         finished: wanted.length === 0,
-        maxWidth: maxWidth > 0 ? maxWidth : 0,
+        // Width in display orientation; 0 = native. Never above the analysis size (see openFile).
+        maxWidth: video.analysisScale < 1
+            ? (maxWidth > 0 ? Math.min(maxWidth, video.displayWidth) : video.displayWidth)
+            : (maxWidth > 0 ? maxWidth : 0),
         decoder: null,
         nextSample: 0,
         lastSample: -1,
@@ -271,12 +319,8 @@ function createRead(wanted, maxWidth) {
         waiters: []
     };
     if (wanted.length > 0) {
-        // Decode from the last key frame at or before the first wanted frame (decode order)
-        // through the last wanted frame in decode order.
-        const minDecode = Math.min(...wanted);
-        let key = minDecode;
-        while (key > 0 && !video.samples[key].is_sync) key--;
-        rs.nextSample = key;
+        // Decode from a key frame before the first wanted frame (startKey) through the last wanted frame in decode order.
+        rs.nextSample = startKey(Math.min(...wanted), Math.min(...wanted.map((i) => video.ptsUs[i])));
         rs.lastSample = Math.max(...wanted);
         openDecoder(rs);
     }
@@ -306,6 +350,9 @@ function openDecoder(rs) {
             wake(rs);
         }
     });
+    // Leading pictures of the start key frame (pts before it) are skipped when they are RASL (see isSkippedLeading).
+    rs.startSample = rs.nextSample;
+    rs.startPts = video.ptsUs[rs.nextSample];
     decoder.configure(decoderConfig());
     rs.decoder = decoder;
     rs.decodeError = null;
@@ -330,10 +377,9 @@ async function recoverDecode(rs) {
         video.ptsUs.forEach((pts, i) => video.indexByPts.set(pts, i));
     }
     let first = Infinity;
-    for (const pts of rs.wanted) first = Math.min(first, video.indexByPts.get(pts));
-    let key = first;
-    while (key > 0 && !video.samples[key].is_sync) key--;
-    rs.nextSample = key;
+    let firstPts = Infinity;
+    for (const pts of rs.wanted) { first = Math.min(first, video.indexByPts.get(pts)); firstPts = Math.min(firstPts, pts); }
+    rs.nextSample = startKey(first, firstPts);
     openDecoder(rs);
     return true;
 }
@@ -363,15 +409,33 @@ function onFrame(rs, frame) {
     const fullSize = rs.maxWidth === 0 || (rot90 ? frame.displayHeight : frame.displayWidth) <= rs.maxWidth;
     if (fullSize && (frame.format === 'I420' || frame.format === 'NV12')
         && frame.visibleRect.width === frame.displayWidth && frame.visibleRect.height === frame.displayHeight) {
+        rs.inflight = (rs.inflight ?? 0) + 1;
         rs.convert = (rs.convert ?? Promise.resolve())
             .then(() => yuvFrameToRgba(frame, rot))
-            .then((out) => { rs.queue.push({ t: t / 1e6, ...out }); rs.remaining--; wake(rs); })
-            .catch((e) => { rs.error = e instanceof Error ? e.message : String(e); wake(rs); })
-            .finally(() => frame.close());
+            .then((out) => { rs.queue.push({ t: t / 1e6, ...out }); rs.remaining--; })
+            .catch((e) => { rs.error = e instanceof Error ? e.message : String(e); })
+            .finally(() => { frame.close(); rs.inflight--; wake(rs); });
         return;
     }
     rs.remaining--;
     canvasFrame(rs, frame, t, rot);
+}
+
+// Frame buffer pool. Each full-size frame needs an 8 MB RGBA buffer and a ~3 MB YUV copy; allocating them per frame
+// made gigabytes of short-lived buffers while finding serves, and WebKit's collector fell behind (2.8 GB page process
+// on a 1080p60 video, tab killed on iPhone, 14 Dec 2026). Buffers go back here when their frame is consumed.
+const POOL_PER_SIZE = 12;
+const bufferPool = new Map();
+function takeBuffer(Ctor, size) {
+    const list = bufferPool.get(`${Ctor.name}:${size}`);
+    return list && list.length > 0 ? list.pop() : new Ctor(size);
+}
+function giveBuffer(buf) {
+    if (!buf || buf.byteOffset !== 0 || buf.byteLength !== buf.buffer.byteLength || buf.buffer.byteLength === 0) return;
+    const key = `${buf.constructor.name}:${buf.length}`;
+    let list = bufferPool.get(key);
+    if (!list) bufferPool.set(key, (list = []));
+    if (list.length < POOL_PER_SIZE && !list.includes(buf)) list.push(buf);
 }
 
 const YUV_SHIFT = 11;
@@ -398,14 +462,20 @@ async function yuvFrameToRgba(frame, rot) {
     const rect = frame.visibleRect;
     const W = rect.width;
     const H = rect.height;
-    const buf = new Uint8Array(frame.allocationSize({ rect }));
-    const layout = await frame.copyTo(buf, { rect });
+    const buf = takeBuffer(Uint8Array, frame.allocationSize({ rect }));
+    let layout;
+    try {
+        layout = await frame.copyTo(buf, { rect });
+    } catch (e) {
+        giveBuffer(buf);
+        throw e;
+    }
     const nv12 = frame.format === 'NV12';
     const c = yuvCoefficients(frame.colorSpace);
     const r90 = Math.abs(rot) % 180 === 90;
     const outW = r90 ? H : W;
     const outH = r90 ? W : H;
-    const out = new Uint8ClampedArray(outW * outH * 4);
+    const out = takeBuffer(Uint8ClampedArray, outW * outH * 4);
     // Destination of source pixel (x, y): FFmpeg rotation is counter-clockwise positive.
     const q = ((Math.round(-rot / 90) % 4) + 4) % 4; // clockwise quarter turns
     const yP = layout[0];
@@ -440,6 +510,7 @@ async function yuvFrameToRgba(frame, rot) {
             out[o + 3] = 255;
         }
     }
+    giveBuffer(buf);
     return { w: outW, h: outH, pixels: out };
 }
 
@@ -477,14 +548,18 @@ async function pump(rs, want) {
             continue;
         }
         if (rs.nextSample <= rs.lastSample) {
-            if (rs.decoder.decodeQueueSize < FEED_AHEAD) {
-                const to = Math.min(rs.lastSample, rs.nextSample + FEED_AHEAD - 1);
+            // The cap is at least the batch the caller asked for, or a batch larger than the cap would never fill.
+            const cap = Math.max(MAX_BUFFERED_FRAMES, want);
+            if (rs.decoder.decodeQueueSize < FEED_AHEAD && (rs.inflight ?? 0) + rs.queue.length < cap) {
+                const room = cap - (rs.inflight ?? 0) - rs.queue.length;
+                const to = Math.min(rs.lastSample, rs.nextSample + Math.max(1, Math.min(FEED_AHEAD, room)) - 1);
                 const data = await readSampleData(video.samples, rs.nextSample, to);
                 if (rs.decodeError) continue;
                 try {
                 for (let i = rs.nextSample; i <= to; i++) {
                     const s = video.samples[i];
                     let chunkData = data[i - rs.nextSample];
+                    if (i > rs.startSample && video.ptsUs[i] < rs.startPts && isSkippedLeading(chunkData)) continue;
                     if (failNextDecodeForTest && !decodeInSoftware) {
                         failNextDecodeForTest = false;
                         chunkData = new Uint8Array(chunkData.length).fill(0xff);
@@ -541,6 +616,7 @@ async function nextBatch(readId, maxFrames) {
         if (f.pixels) {
             pixels.set(f.pixels, off);
             off += f.pixels.length;
+            giveBuffer(f.pixels);
         }
         frames.push({
             index: rs.index++,
@@ -929,13 +1005,15 @@ function fillMoveNet(rgba, w, h, g, dst, masks) {
 async function forEachFullFrame(ptsList, consume) {
     const { readId } = createRead(indicesAt(ptsList), 0);
     const rs = reads.get(readId);
+
     try {
         while (true) {
             await pump(rs, 1);
             if (rs.error) throw new Error(rs.error);
             const f = rs.queue.shift();
             if (!f) break;
-            await consume(Math.round(f.t * 1e6), f.pixels, f.w, f.h);
+            // consume returns 'keep' when it holds the pixels (it gives them back itself); otherwise they are reused.
+            if ((await consume(Math.round(f.t * 1e6), f.pixels, f.w, f.h)) !== 'keep') giveBuffer(f.pixels);
         }
     } finally {
         endRead(readId);
@@ -979,7 +1057,7 @@ async function runWasb(m) {
             for (const t of tr.pts) {
                 const left = uses.get(t) - 1;
                 uses.set(t, left);
-                if (left === 0) frames.delete(t);
+                if (left === 0) { giveBuffer(frames.get(t)?.rgba); frames.delete(t); }
             }
         }
     };
@@ -987,6 +1065,7 @@ async function runWasb(m) {
     await forEachFullFrame([...uses.keys()], async (t, rgba, w, h) => {
         frames.set(t, { rgba, w, h });
         await runReady();
+        return 'keep';
     });
     await runReady();
     if (next < triples.length) throw new Error(`Only ${next}/${triples.length} ball passes ran: frames missing.`);
@@ -1049,6 +1128,7 @@ async function thumbnails(times, width) {
             const canvas = new OffscreenCanvas(f.w, f.h);
             const data = new Uint8ClampedArray(f.pixels.buffer, f.pixels.byteOffset, f.pixels.length);
             canvas.getContext('2d').putImageData(new ImageData(data, f.w, f.h), 0, 0);
+            giveBuffer(f.pixels);
             images.set(Math.round(f.t * 1e6), await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.75 }));
         }
     } finally {
@@ -1084,7 +1164,7 @@ async function clips(windows) {
             out.push(null);
             continue;
         }
-        while (first > 0 && !video.samples[first].is_sync) first--;
+        first = startKey(first, Math.max(0, startUs - 1));
         const samples = video.samples;
         const timescale = samples[first].timescale;
         const dts0 = samples[first].dts;
@@ -1126,7 +1206,7 @@ async function selfTest() {
     const t0 = performance.now();
     const pts = video.byPts.slice(0, Math.min(3, video.byPts.length)).map((i) => video.ptsUs[i]);
     const frames = [];
-    await forEachFullFrame(pts, async (t, rgba, w, h) => { frames.push({ rgba, w, h }); });
+    await forEachFullFrame(pts, async (t, rgba, w, h) => { frames.push({ rgba, w, h }); return 'keep'; });
     const hardwareFormats = [...frameFormats];
 
     // Decoder check: the same frames from the software decoder must match the hardware ones (mean absolute
@@ -1136,7 +1216,7 @@ async function selfTest() {
         decodeInSoftware = true;
         const soft = [];
         try {
-            await forEachFullFrame(pts, async (t, rgba, w, h) => { soft.push({ rgba, w, h }); });
+            await forEachFullFrame(pts, async (t, rgba, w, h) => { soft.push({ rgba, w, h }); return 'keep'; });
             let sum = 0;
             let n = 0;
             for (let k = 0; k < Math.min(frames.length, soft.length); k++) {

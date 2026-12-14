@@ -102,8 +102,12 @@ public sealed class MediaParityE2ETests(ServeLabWebFixture fixture, ITestOutputH
             $"5fps n={fps5.Count} gridErr={fps5MaxGridErr * 1000:F1} ms | onsets {onsetsMatched}/{reference.Onsets.Count} (browser {onsets.Count}) " +
             $"max={onsetPairs.DefaultIfEmpty(0).Max() * 1000:F1} ms | audio {r.GetProperty("audioSamples").GetInt32()}/{reference.AudioSamples} | read {r.GetProperty("nativeReadMs").GetInt64()} ms");
 
-        if (info.GetProperty("DisplayWidth").GetInt32() != reference.DisplayWidth || info.GetProperty("DisplayHeight").GetInt32() != reference.DisplayHeight)
-            yield return $"{label}: display size {info.GetProperty("DisplayWidth").GetInt32()}x{info.GetProperty("DisplayHeight").GetInt32()} != {reference.DisplayWidth}x{reference.DisplayHeight}";
+        // The browser analyses at most 1920 px on the long side (mediaWorker MAX_ANALYSIS_LONG_SIDE, 14 Dec 2026).
+        var capScale = Math.Min(1.0, 1920.0 / Math.Max(reference.DisplayWidth, reference.DisplayHeight));
+        var expectW = (int)Math.Round(reference.DisplayWidth * capScale);
+        var expectH = (int)Math.Round(reference.DisplayHeight * capScale);
+        if (info.GetProperty("DisplayWidth").GetInt32() != expectW || info.GetProperty("DisplayHeight").GetInt32() != expectH)
+            yield return $"{label}: display size {info.GetProperty("DisplayWidth").GetInt32()}x{info.GetProperty("DisplayHeight").GetInt32()} != {expectW}x{expectH} (source {reference.DisplayWidth}x{reference.DisplayHeight})";
         if (native.Count != reference.Timestamps.Count)
             yield return $"{label}: native frames {native.Count} != ffprobe {reference.Timestamps.Count}";
         else if (maxTsErr > MaxTimestampErrorSeconds)
