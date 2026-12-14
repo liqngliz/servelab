@@ -20,7 +20,7 @@ public sealed class LoadRetryE2ETests(ServeLabWebFixture fixture, ITestOutputHel
     [Fact]
     public async Task DroppedBootAndModelDownloads_AreRetried()
     {
-        var page = await fixture.Browser.NewPageAsync();
+        var page = await NoServiceWorkerPageAsync();
         var dropped = new List<string>();
         await DropFirstAsync(page, new Regex(@"/_framework/dotnet\.native\.[^/]*wasm$"), dropped);
         await DropFirstAsync(page, new Regex(@"/models/wasb_tennis\.onnx$"), dropped);
@@ -38,14 +38,14 @@ public sealed class LoadRetryE2ETests(ServeLabWebFixture fixture, ITestOutputHel
         }
         finally
         {
-            await page.CloseAsync();
+            await page.Context.CloseAsync();
         }
     }
 
     [Fact]
     public async Task ModelThatNeverDownloads_SaysSoAfterOneRetry()
     {
-        var page = await fixture.Browser.NewPageAsync();
+        var page = await NoServiceWorkerPageAsync();
         var tries = 0;
         await page.RouteAsync(new Regex(@"/models/wasb_tennis\.onnx$"), async route =>
         {
@@ -65,7 +65,7 @@ public sealed class LoadRetryE2ETests(ServeLabWebFixture fixture, ITestOutputHel
         }
         finally
         {
-            await page.CloseAsync();
+            await page.Context.CloseAsync();
         }
     }
 
@@ -114,6 +114,29 @@ public sealed class LoadRetryE2ETests(ServeLabWebFixture fixture, ITestOutputHel
         Assert.Matches(@"analysed at (29|30) fps", status);
         Assert.Contains("ort.wasm.min.mjs", engines);
         Assert.DoesNotContain(engines, e => e.Contains("webgpu", StringComparison.Ordinal) || e.Contains("asyncify", StringComparison.Ordinal));
+    }
+
+    // Playwright routes do not see requests a service worker answers (coi-sw.js), so the download tests run without it.
+    private async Task<IPage> NoServiceWorkerPageAsync()
+    {
+        var context = await fixture.Browser.NewContextAsync(new() { ServiceWorkers = ServiceWorkerPolicy.Block });
+        return await context.NewPageAsync();
+    }
+
+    [Fact]
+    public async Task ServiceWorker_IsolatesThePage_ForThreadedModels()
+    {
+        await using var context = await fixture.Browser.NewContextAsync();
+        var page = await context.NewPageAsync();
+        await page.GotoAsync($"{fixture.BaseUrl}/lab");
+        await page.Locator("[data-testid='btn-analyse']").WaitForAsync(Long);
+        Assert.True(await page.EvaluateAsync<bool>("() => crossOriginIsolated"));
+        await page.Locator("#lab-video-file").SetInputFilesAsync(Clip());
+        await page.Locator("[data-testid='btn-analyse']").ClickAsync();
+        await page.Locator("[data-testid='seed-panel']").WaitForAsync(Long);
+        var status = await page.Locator("[data-testid='import-status']").InnerTextAsync();
+        output.WriteLine(status);
+        Assert.StartsWith("Measured 1 serve", status);
     }
 
     private static Task DropFirstAsync(IPage page, Regex url, List<string> dropped)

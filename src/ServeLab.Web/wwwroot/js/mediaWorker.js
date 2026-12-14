@@ -14,8 +14,9 @@ async function loadOrt(bundle) {
     try {
         const ort = await withRetry(() => import(`../lib/ort/${bundle}`));
         ort.env.wasm.wasmPaths = new URL('../lib/ort/', import.meta.url).href;
-        // Single-threaded WASM so static hosting needs no COOP/COEP headers.
-        ort.env.wasm.numThreads = 1;
+        // Threads need cross-origin isolation (coi-sw.js on static hosting); at most 4 (phones: 2 performance cores
+        // plus efficiency cores), else one.
+        ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.max(1, Math.min(4, navigator.hardwareConcurrency || 1)) : 1;
         ort.env.wasm.simd = true;
         return ort;
     } catch (err) {
