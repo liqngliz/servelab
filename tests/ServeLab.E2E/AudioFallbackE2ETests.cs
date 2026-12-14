@@ -47,6 +47,7 @@ public sealed class AudioFallbackE2ETests(ServeLabWebFixture fixture, ITestOutpu
 
             var normal = await RunAsync(null);
             var webAudio = await RunAsync("webcodecs");
+            output.WriteLine($"AAC piece length minus expected (samples): {await page.EvaluateAsync<string>("async () => JSON.stringify((await import('./js/mediaInterop.js')).pieceDiffsForTest())")}");
             var none = await RunAsync("all");
             output.WriteLine($"WebCodecs audio: {normal.Speed:F1} km/h ({normal.Note}) | Web Audio: {webAudio.Speed:F1} km/h ({webAudio.Note}) | no audio: {none.Speed:F1} km/h ({none.Note})");
             Assert.Equal("webcodecs", normal.Note);

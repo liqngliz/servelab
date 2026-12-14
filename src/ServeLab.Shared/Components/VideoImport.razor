@@ -3,6 +3,7 @@
 @using ServeLab.Core.Analysis
 @using ServeLab.Shared.Media
 @using ServeLab.Core.Calibration
+@using Microsoft.JSInterop
 @implements IDisposable
 @inject IMediaFileOpener Opener
 @inject Microsoft.JSInterop.IJSRuntime JS
@@ -112,9 +113,57 @@
         await RunAsync();
     }
 
-    // "?backend=wasm" forces the CPU models (debugging; the device check picks otherwise).
+    // "?backend=wasm" forces the CPU models (debugging; the device check picks otherwise). After a crash during the
+    // analysis on the GPU, the CPU models are used until the page is reloaded with ?backend=webgpu.
     private string Backend => System.Text.RegularExpressions.Regex.Match(Nav.Uri, @"[?&]backend=(webgpu|wasm)\b") is { Success: true } m
-        ? m.Groups[1].Value : "webgpu";
+        ? m.Groups[1].Value : _cpuAfterCrash ? "wasm" : "webgpu";
+    private bool _cpuAfterCrash;
+    private Microsoft.JSInterop.IJSObjectReference? _media;
+    private string? _crashNote;
+    private string? _lastCrumb;
+
+    // Safari reloads a tab it killed for memory ("A problem repeatedly occurred"). The page leaves a breadcrumb per
+    // stage; a crumb still present at the next analysis names the stage that crashed, and that stage is avoided.
+    private async Task<string?> RecoverFromCrashAsync()
+    {
+        try
+        {
+            _media ??= await JS.InvokeAsync<Microsoft.JSInterop.IJSObjectReference>("import", "./js/mediaInterop.js");
+            var crumb = await _media.InvokeAsync<string?>("lastCrumb");
+            var cpuBefore = await _media.InvokeAsync<string?>("getFlag", "servelab.cpuModels") == "1";
+            _cpuAfterCrash |= cpuBefore;
+            if (crumb is null)
+                return cpuBefore ? "The models run on the CPU on this device after an earlier crash." : null;
+            if (crumb.StartsWith("audio", StringComparison.Ordinal))
+            {
+                await _media.InvokeVoidAsync("setAudioMode", "off");
+                return "The last analysis stopped while reading the sound, so this one skips the sound (serve timing uses the video only).";
+            }
+            _cpuAfterCrash = true;
+            await _media.InvokeVoidAsync("setFlag", "servelab.cpuModels", "1");
+            var stage = crumb.StartsWith("analysis:", StringComparison.Ordinal) ? crumb["analysis:".Length..] : crumb;
+            return $"The last analysis stopped ({stage}), so this one runs the models on the CPU: slower, but lighter on memory.";
+        }
+        catch (Microsoft.JSInterop.JSException)
+        {
+            return null;
+        }
+    }
+
+    private async Task CrumbAsync(string? name)
+    {
+        if (name == _lastCrumb) return;
+        _lastCrumb = name;
+        try
+        {
+            _media ??= await JS.InvokeAsync<Microsoft.JSInterop.IJSObjectReference>("import", "./js/mediaInterop.js");
+            if (name is null) await _media.InvokeVoidAsync("clearCrumb");
+            else await _media.InvokeVoidAsync("setCrumb", name);
+        }
+        catch (Microsoft.JSInterop.JSException)
+        {
+        }
+    }
     private CancellationTokenSource? _tick;
     private DateTime _startedUtc;
     private string? _engineNote;
@@ -134,6 +183,8 @@
         _fraction = 0;
         _status = "Opening the video...";
         StateHasChanged();
+        _crashNote = await RecoverFromCrashAsync() ?? _crashNote;
+        await CrumbAsync("analysis:opening the video");
         try
         {
             var sw = Stopwatch.StartNew();
@@ -148,6 +199,7 @@
             if (session is IDeviceCheck device)
             {
                 _status = "Checking this device...";
+                await CrumbAsync("analysis:checking this device");
                 StateHasChanged();
                 var check = await device.CheckDeviceAsync(ct);
                 _engineNote = EngineNote(check.GpuLost, check.DecodeInSoftware);
@@ -192,6 +244,8 @@
                 _status += " " + portrait;
             if (session is BrowserMediaFileSession { AudioNote: { } audioNote } && audioNote.StartsWith("audio not decoded", StringComparison.Ordinal))
                 _status += " The sound could not be read in this browser, so serve timing uses the video only.";
+            if (_crashNote is not null)
+                _status += " " + _crashNote;
             _result = result;
             await OnAnalysed.InvokeAsync(result);
         }
@@ -205,6 +259,7 @@
         }
         finally
         {
+            await CrumbAsync(null);
             _tick?.Cancel();
             _tick?.Dispose();
             _tick = null;
@@ -286,6 +341,7 @@
         public void Report(AnalysisProgress value)
         {
             owner._status = $"{value.Stage}... {value.Fraction:P0}";
+            _ = owner.InvokeAsync(() => owner.CrumbAsync($"analysis:{value.Stage}"));
             owner._fraction = value.Fraction;
             _ = owner.InvokeAsync(owner.StateHasChanged);
         }

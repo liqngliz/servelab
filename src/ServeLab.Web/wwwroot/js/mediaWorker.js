@@ -585,6 +585,76 @@ async function decodeAudio() {
     return { failed: lastError };
 }
 
+// Last audio sample of a read starting at `from`: at most 512 samples and AUDIO_SPAN_MAX_BYTES of file. Audio is
+// interleaved with video, so a span over many samples also pulls in the video between them (tens of MB at 4K,
+// enough to kill a phone tab).
+const AUDIO_SPAN_MAX_BYTES = 2 * 1024 * 1024;
+function audioSpanEnd(samples, from) {
+    let lo = samples[from].offset;
+    let hi = lo + samples[from].size;
+    let to = from;
+    while (to + 1 < samples.length && to + 1 - from < 512) {
+        const s = samples[to + 1];
+        const nlo = Math.min(lo, s.offset);
+        const nhi = Math.max(hi, s.offset + s.size);
+        if (nhi - nlo > AUDIO_SPAN_MAX_BYTES) break;
+        lo = nlo; hi = nhi; to++;
+    }
+    return to;
+}
+
+// AAC-LC frames wrapped as ADTS, in pieces of about `chunkSeconds`, for the main thread's Web Audio fallback.
+// Only the audio bytes leave the file (no whole-file read). Returns null for codecs other than AAC-LC/Main/SSR/LTP.
+// Each piece: { startUs (presentation, edit list applied), durationUs, bytes }.
+async function aacAdtsChunks(chunkSeconds) {
+    if (!audio || !audio.description || !String(audio.track.codec).startsWith('mp4a.40')) return null;
+    const asc = audio.description;
+    const objectType = asc[0] >> 3;
+    const freqIndex = ((asc[0] & 7) << 1) | (asc[1] >> 7);
+    const channels = (asc[1] >> 3) & 0xf;
+    if (objectType < 1 || objectType > 4 || freqIndex > 12 || channels < 1 || channels > 7) return null;
+    const samples = audio.samples;
+    const out = [];
+    let piece = [];
+    let pieceBytes = 0;
+    let pieceStartUs = null;
+    let pieceDurUs = 0;
+    const flush = () => {
+        if (piece.length === 0) return;
+        const bytes = new Uint8Array(pieceBytes);
+        let off = 0;
+        for (const f of piece) { bytes.set(f, off); off += f.length; }
+        out.push({ startUs: pieceStartUs + audio.editUs, durationUs: pieceDurUs, bytes });
+        piece = []; pieceBytes = 0; pieceStartUs = null; pieceDurUs = 0;
+    };
+    for (let from = 0; from < samples.length;) {
+        const to = audioSpanEnd(samples, from);
+        const data = await readSampleData(samples, from, to);
+        for (let i = from; i <= to; i++) {
+            const s = samples[i];
+            const raw = data[i - from];
+            const len = raw.length + 7;
+            const frame = new Uint8Array(len);
+            frame[0] = 0xff;
+            frame[1] = 0xf1;
+            frame[2] = ((objectType - 1) << 6) | (freqIndex << 2) | (channels >> 2);
+            frame[3] = ((channels & 3) << 6) | (len >> 11);
+            frame[4] = (len >> 3) & 0xff;
+            frame[5] = ((len & 7) << 5) | 0x1f;
+            frame[6] = 0xfc;
+            frame.set(raw, 7);
+            if (pieceStartUs === null) pieceStartUs = Math.round((s.cts / s.timescale) * 1e6);
+            piece.push(frame);
+            pieceBytes += len;
+            pieceDurUs += Math.round((s.duration / s.timescale) * 1e6);
+            if (pieceDurUs >= chunkSeconds * 1e6) flush();
+        }
+        from = to + 1;
+    }
+    flush();
+    return out;
+}
+
 async function decodeAudioWith(config) {
     const at = audio.track;
     if (breakAudioDecoderForTest) throw new Error("Failed to execute 'decode' on 'AudioDecoder': AudioDecoder is not configured (test)");
@@ -621,8 +691,8 @@ async function decodeAudioWith(config) {
     try {
         decoder.configure(support.config ?? config);
         const samples = audio.samples;
-        for (let from = 0; from < samples.length && !error; from += 512) {
-            const to = Math.min(samples.length - 1, from + 511);
+        for (let from = 0; from < samples.length && !error;) {
+            const to = audioSpanEnd(samples, from);
             const data = await readSampleData(samples, from, to);
             for (let i = from; i <= to && !error; i++) {
                 // configure() can fail asynchronously: the decoder then closes and decode() would throw.
@@ -636,6 +706,7 @@ async function decodeAudioWith(config) {
                 }));
             }
             while (!error && decoder.decodeQueueSize > 64) await new Promise((r) => setTimeout(r, 1));
+            from = to + 1;
         }
         if (!error && decoder.state === 'configured') await decoder.flush();
     } catch (e) {
@@ -1137,6 +1208,7 @@ const handlers = {
     clips: (m) => clips(m.windows),
     failNextDecodeForTest: async () => { failNextDecodeForTest = true; return true; },
     breakAudioDecoderForTest: async () => { breakAudioDecoderForTest = true; return true; },
+    aacAdtsChunks: (m) => aacAdtsChunks(m.chunkSeconds),
     decodeStatus: async () => ({ decodeFailures, decodeInSoftware }),
     gpuStatus: async () => ({ gpuFailures, gpuLost }),
     open: (m) => openFile(m.file),
