@@ -29,7 +29,7 @@
   <Target Name="CopyJsVendorAssets" BeforeTargets="AssignTargetPaths;ResolveStaticWebAssetsInputs">
     <ItemGroup>
       <Mp4BoxFiles Include="node_modules\mp4box\dist\*.mjs" />
-      <OrtFiles Include="node_modules\onnxruntime-web\dist\ort.webgpu.min.mjs;node_modules\onnxruntime-web\dist\ort-wasm-*.mjs;node_modules\onnxruntime-web\dist\ort-wasm-*.wasm" />
+      <OrtFiles Include="node_modules\onnxruntime-web\dist\ort.webgpu.min.mjs;node_modules\onnxruntime-web\dist\ort.wasm.min.mjs;node_modules\onnxruntime-web\dist\ort-wasm-*.mjs;node_modules\onnxruntime-web\dist\ort-wasm-*.wasm" />
     </ItemGroup>
     <Copy SourceFiles="@(Mp4BoxFiles)" DestinationFolder="wwwroot\lib\mp4box" SkipUnchangedFiles="true" />
     <Copy SourceFiles="@(OrtFiles)" DestinationFolder="wwwroot\lib\ort" SkipUnchangedFiles="true" />

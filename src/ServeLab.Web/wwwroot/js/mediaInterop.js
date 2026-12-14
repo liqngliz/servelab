@@ -31,10 +31,28 @@ export async function openFile(inputId) {
 
     const sessionId = nextSessionId++;
     sessions.set(sessionId, session);
-    const info = await call(session, 'open', { file });
+    const info = await call(session, 'open', { file, maxFps: analysisFpsCap() });
     info.fileName = file.name;
     info.fileSizeBytes = file.size;
     return { sessionId, info };
+}
+
+// Phones and tablets analyse at most 30 fps: a 60 fps video runs the models half as often, which halves the time and
+// the GPU work that Safari on iPhone ran out of memory on. ?fps=60 in the address (or localStorage servelab.maxFps)
+// overrides it; 0 means no cap.
+const PHONE_MAX_FPS = 30;
+
+export function isPhoneOrTablet() {
+    const ua = navigator.userAgent || '';
+    return /iPhone|iPad|iPod|Android|Mobile/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+}
+
+export function analysisFpsCap() {
+    const fromUrl = new URLSearchParams(location.search).get('fps');
+    const stored = getFlag('servelab.maxFps');
+    const value = fromUrl ?? stored;
+    if (value != null && /^\d+$/.test(value)) return Number(value);
+    return isPhoneOrTablet() ? PHONE_MAX_FPS : 0;
 }
 
 export function beginRead(sessionId, start, end, targetFps, maxWidth, pixels) {
@@ -312,8 +330,8 @@ export async function failNextDecodeForTest() {
 }
 
 // Device check before an analysis (see selfTest in the worker).
-export async function selfTest(sessionId) {
-    const r = await call(sessions.get(sessionId), 'selfTest');
+export async function selfTest(sessionId, backend) {
+    const r = await call(sessions.get(sessionId), 'selfTest', { backend: backend ?? 'webgpu' });
     lastGpu = { ...lastGpu, gpuLost: r.gpuLost, decodeInSoftware: r.decodeInSoftware };
     return r;
 }

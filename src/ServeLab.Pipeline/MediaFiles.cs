@@ -1,6 +1,8 @@
 namespace ServeLab.Pipeline;
 
 /// <summary>What the browser (or a native host) found in a picked video file before decoding it.</summary>
+/// <remarks>NominalFps is the rate the analysis sees; SourceFps the file's own rate when a cap (phones: 30 fps) drops
+/// frames, else 0.</remarks>
 public sealed record MediaFileInfo(
     string FileName,
     long FileSizeBytes,
@@ -17,7 +19,8 @@ public sealed record MediaFileInfo(
     double DurationSeconds,
     int AudioSampleRateHz,
     int AudioChannels,
-    string? AudioCodec);
+    string? AudioCodec,
+    double SourceFps = 0);
 
 /// <param name="MaxPixelWidth">Frames are downscaled to at most this display width; 0 keeps full size.</param>
 /// <param name="FramesPerBatch">Frames per interop call.</param>

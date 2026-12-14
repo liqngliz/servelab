@@ -1,12 +1,49 @@
 // Media worker: demux (mp4box.js), WebCodecs video/audio decode, frame selection by time.
 // No analysis logic here (HANDOFF.md section 1): it only returns frames, timestamps and PCM.
 import { createFile, DataStream, Endianness } from '../lib/mp4box/mp4box.all.mjs';
-import * as ort from '../lib/ort/ort.webgpu.min.mjs';
 
-ort.env.wasm.wasmPaths = new URL('../lib/ort/', import.meta.url).href;
-// Single-threaded WASM so static hosting needs no COOP/COEP headers.
-ort.env.wasm.numThreads = 1;
-ort.env.wasm.simd = true;
+// onnxruntime-web, loaded on first use. The WebGPU bundle carries a 28 MB asyncify build that cost WebKit about 400 MB
+// before any analysis; CPU-only runs load the plain WebAssembly bundle (15 MB, same speed, about 240 MB less).
+let ortGpu = null;
+let ortCpu = null;
+async function ortFor(ep) {
+    if (ep !== 'webgpu' && !ortGpu) return (ortCpu ??= loadOrt('ort.wasm.min.mjs'));
+    return (ortGpu ??= loadOrt('ort.webgpu.min.mjs'));
+}
+async function loadOrt(bundle) {
+    try {
+        const ort = await withRetry(() => import(`../lib/ort/${bundle}`));
+        ort.env.wasm.wasmPaths = new URL('../lib/ort/', import.meta.url).href;
+        // Single-threaded WASM so static hosting needs no COOP/COEP headers.
+        ort.env.wasm.numThreads = 1;
+        ort.env.wasm.simd = true;
+        return ort;
+    } catch (err) {
+        if (bundle.includes('webgpu')) ortGpu = null; else ortCpu = null;
+        throw downloadError('The analysis engine', err);
+    }
+}
+
+// Downloads on a phone drop out (Safari reports "Load failed"): three tries, 1 s and 3 s apart.
+async function withRetry(work) {
+    let last;
+    for (const wait of [0, 1000, 3000]) {
+        if (wait) await new Promise((r) => setTimeout(r, wait));
+        try {
+            return await work();
+        } catch (err) {
+            last = err;
+        }
+    }
+    throw last;
+}
+
+function downloadError(what, err) {
+    const why = err instanceof Error ? err.message : String(err);
+    const out = new Error(`${what} could not be downloaded (${why}). Check the connection and pick Analyse again`);
+    out.download = true;
+    return out;
+}
 
 const HEADER_CHUNK = 1 << 20;
 const MAX_ANALYSIS_LONG_SIDE = 1920;
@@ -69,7 +106,7 @@ function rotationDegrees(track) {
     return ffmpeg === -180 ? 180 : ffmpeg;
 }
 
-async function openFile(f) {
+async function openFile(f, maxFps) {
     file = f;
     mp4 = createFile();
     let ready = false;
@@ -150,6 +187,12 @@ async function openFile(f) {
     const n = byPts.length;
     const firstUs = n > 0 ? ptsUs[byPts[0]] : 0;
     const lastUs = n > 0 ? ptsUs[byPts[n - 1]] : 0;
+    const sourceFps = n > 1 && lastUs > firstUs ? ((n - 1) * 1e6) / (lastUs - firstUs) : 0;
+    // Frame-rate cap (phones): every k-th frame in presentation order is the video the analysis sees, so 60 fps runs
+    // the models half as often. Decoding still covers every frame (P/B frames depend on them).
+    const step = maxFps > 0 && sourceFps > maxFps * 1.4 ? Math.round(sourceFps / maxFps) : 1;
+    video.step = step;
+    video.selectable = step > 1 ? byPts.filter((_, k) => k % step === 0) : byPts;
     const lastSample = n > 0 ? vsamples[byPts[n - 1]] : null;
     const samplesEndSeconds = lastSample ? (lastUs + Math.round((lastSample.duration / lastSample.timescale) * 1e6)) / 1e6 : 0;
     const headerSeconds = vt.timescale > 0 && vt.duration > 0
@@ -176,8 +219,9 @@ async function openFile(f) {
         sourceWidth: config.codedWidth,
         sourceHeight: config.codedHeight,
         rotationDegrees: video.rotation,
-        frameCount: n,
-        nominalFps: n > 1 && lastUs > firstUs ? ((n - 1) * 1e6) / (lastUs - firstUs) : 0,
+        frameCount: video.selectable.length,
+        nominalFps: sourceFps / step,
+        sourceFps,
         durationSeconds,
         audioSampleRateHz: at?.audio?.sample_rate ?? 0,
         audioChannels: at?.audio?.channel_count ?? 0,
@@ -210,7 +254,7 @@ async function readSampleData(samples, from, to) {
 // end being the last frame's end time for a whole-file read. Empty slots (VFR gaps) are skipped, where FFmpeg
 // repeats the previous frame. Frames keep their own presentation time.
 function selectFrames(startUs, endUs, targetFps, originUs) {
-    const { byPts, ptsUs } = video;
+    const { selectable: byPts, ptsUs } = video;
     if (!targetFps || targetFps <= 0) return byPts.filter((i) => ptsUs[i] >= startUs && ptsUs[i] < endUs);
     const roundAway = (x) => Math.sign(x) * Math.floor(Math.abs(x) + 0.5);
     const slotEnd = roundAway(((endUs - originUs) * targetFps) / 1e6);
@@ -842,7 +886,7 @@ async function runModel(name, backend, makeFeeds) {
         const b = effectiveBackend(backend);
         try {
             const sess = await session(name, b);
-            const out = await sess.run(makeFeeds(sess));
+            const out = await sess.run(makeFeeds(sess, await ortFor(b.split('-')[0])));
             const tensor = out[sess.outputNames[0]];
             const data = await tensor.getData();
             tensor.dispose?.();
@@ -862,16 +906,31 @@ async function session(name, backend) {
     if (!models.has(key)) {
         const url = new URL(`../models/${name}`, import.meta.url);
         models.set(key, (async () => {
-            const res = await fetch(url);
-            if (!res.ok) throw new Error(`Model ${name} could not be loaded (${res.status}).`);
-            const bytes = new Uint8Array(await res.arrayBuffer());
             // backend: "webgpu" | "wasm", optional suffixes "-nchw" (WebGPU layout) and "-basic" (graph optimisation).
             const [ep, ...flags] = backend.split('-');
+            const ort = await ortFor(ep);
+            let bytes;
+            try {
+                bytes = await withRetry(async () => {
+                    const res = await fetch(url);
+                    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                    return new Uint8Array(await res.arrayBuffer());
+                });
+            } catch (err) {
+                throw downloadError(name.startsWith('wasb') ? 'The ball model' : 'The pose model', err);
+            }
             const provider = ep === 'webgpu' && flags.includes('nchw') ? { name: 'webgpu', preferredLayout: 'NCHW' } : ep;
-            return ort.InferenceSession.create(bytes, {
-                executionProviders: [provider],
-                graphOptimizationLevel: flags.includes('basic') ? 'basic' : 'all'
-            });
+            try {
+                return await ort.InferenceSession.create(bytes, {
+                    executionProviders: [provider],
+                    graphOptimizationLevel: flags.includes('basic') ? 'basic' : 'all'
+                });
+            } catch (err) {
+                // ORT downloads its WebAssembly here; a dropped download fails the engine for this worker, and the
+                // next analysis starts a new worker.
+                if (/load failed|failed to fetch|networkerror|network error/i.test(String(err?.message ?? err))) throw downloadError('The analysis engine', err);
+                throw err;
+            }
         })());
     }
     try {
@@ -879,6 +938,16 @@ async function session(name, backend) {
     } catch (err) {
         models.delete(key); // do not cache a failed load
         throw err;
+    }
+}
+
+async function releaseModel(key) {
+    const pending = models.get(key);
+    models.delete(key);
+    try {
+        await (await pending)?.release?.();
+    } catch {
+        // a failed load has nothing to release
     }
 }
 
@@ -1042,7 +1111,7 @@ async function runWasb(m) {
             }
             const t0 = performance.now();
             const heat = await runModel('wasb_tennis.onnx', wasbBackend,
-                (sess) => ({ [sess.inputNames[0]]: new ort.Tensor('float32', input, [1, 9, WASB_H, WASB_W]) }));
+                (sess, ort) => ({ [sess.inputNames[0]]: new ort.Tensor('float32', input, [1, 9, WASB_H, WASB_W]) }));
             ms += performance.now() - t0;
             for (let slot = tr.from; slot < tr.to; slot++) {
                 const idx = [];
@@ -1088,7 +1157,7 @@ async function runPose(m) {
         fillMoveNet(rgba, w, h, g, input, m.masks);
         const t0 = performance.now();
         const data = await runModel('movenet_multipose_lightning.onnx', m.backend,
-            (sess) => ({ [sess.inputNames[0]]: new ort.Tensor('int32', input, [1, g.th, g.tw, 3]) }));
+            (sess, ort) => ({ [sess.inputNames[0]]: new ort.Tensor('int32', input, [1, g.th, g.tw, 3]) }));
         results.set(t, Float32Array.from(data));
         ms += performance.now() - t0;
     });
@@ -1202,7 +1271,7 @@ const SELF_TEST_MAX_DIFF = 0.05;
 
 const SELF_TEST_MAX_PIXEL_DIFF = 3;
 
-async function selfTest() {
+async function selfTest(backend) {
     const t0 = performance.now();
     const pts = video.byPts.slice(0, Math.min(3, video.byPts.length)).map((i) => video.ptsUs[i]);
     const frames = [];
@@ -1243,11 +1312,12 @@ async function selfTest() {
 
     let gpuDiff = null;
     let gpuError = null;
-    if (!gpuLost && frames.length === 3) {
+    if (!gpuLost && frames.length === 3 && backend !== 'wasm') {
         const input = new Float32Array(9 * WASB_PLANE);
         for (let k = 0; k < 3; k++) fillWasbFrame(frames[k].rgba, frames[k].w, frames[k].h, input, k * 3 * WASB_PLANE, [], null);
         const run = async (backend) => {
             const sess = await session('wasb_tennis.onnx', backend);
+            const ort = await ortFor(backend.split('-')[0]);
             const out = await sess.run({ [sess.inputNames[0]]: new ort.Tensor('float32', input, [1, 9, WASB_H, WASB_W]) });
             const tensor = out[sess.outputNames[0]];
             const data = Float32Array.from(await tensor.getData());
@@ -1262,7 +1332,10 @@ async function selfTest() {
             for (let i = 0; i < gpu.length; i++) max = Math.max(max, Math.abs(gpu[i] - cpu[i]));
             gpuDiff = max;
             if (!(max <= SELF_TEST_MAX_DIFF)) gpuLost = true;
+            // The CPU copy only served the comparison: free it (WebKit keeps a session's buffers until release).
+            if (!gpuLost) await releaseModel('wasb_tennis.onnx|wasm');
         } catch (err) {
+            if (err?.download) throw err; // a dropped download says nothing about the GPU
             gpuError = err instanceof Error ? err.message : String(err);
             gpuLost = true;
             for (const k of [...models.keys()]) if (k.includes('|webgpu')) models.delete(k);
@@ -1276,14 +1349,14 @@ async function selfTest() {
 
 // Test hook: destroys the WebGPU device ORT uses, which reproduces a lost device on the next run.
 async function loseGpuForTest() {
-    const device = await ort.env?.webgpu?.device;
+    const device = ortGpu ? await (await ortGpu).env?.webgpu?.device : null;
     if (device && typeof device.destroy === 'function') device.destroy();
     return { destroyed: !!device, gpuFailures, gpuLost };
 }
 
 const handlers = {
     loseGpuForTest: () => loseGpuForTest(),
-    selfTest: () => selfTest(),
+    selfTest: (m) => selfTest(m.backend),
     thumbnails: (m) => thumbnails(m.times, m.width),
     clips: (m) => clips(m.windows),
     failNextDecodeForTest: async () => { failNextDecodeForTest = true; return true; },
@@ -1291,7 +1364,7 @@ const handlers = {
     aacAdtsChunks: (m) => aacAdtsChunks(m.chunkSeconds),
     decodeStatus: async () => ({ decodeFailures, decodeInSoftware }),
     gpuStatus: async () => ({ gpuFailures, gpuLost }),
-    open: (m) => openFile(m.file),
+    open: (m) => openFile(m.file, m.maxFps ?? 0),
     beginRead: (m) => beginRead(m.start, m.end, m.targetFps, m.maxWidth, m.pixels),
     beginReadAt: (m) => beginReadAt(m.timestamps, m.maxWidth),
     nextBatch: (m) => nextBatch(m.readId, m.maxFrames),

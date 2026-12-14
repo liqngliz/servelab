@@ -193,8 +193,11 @@
     private double _fraction;
     private string _status = "Film 5 to 10 serves, landscape if you can, with the camera about 6 m behind the baseline you serve from, then pick the video.";
 
-    private async Task RunAsync()
+    private Task RunAsync() => RunAsync(retryOnDownloadError: true);
+
+    private async Task RunAsync(bool retryOnDownloadError)
     {
+        var retry = false;
         _cts = new CancellationTokenSource();
         var ct = _cts.Token;
         _startedUtc = DateTime.UtcNow;
@@ -263,6 +266,8 @@
                 _status += " " + note;
             if (PortraitNote(result.Metadata) is { } portrait)
                 _status += " " + portrait;
+            if (session.Info.SourceFps > 0)
+                _status += $" On this device the {session.Info.SourceFps:F0} fps video was analysed at {session.Info.NominalFps:F0} fps (half the work).";
             if (session is BrowserMediaFileSession { AudioNote: { } audioNote } && audioNote.StartsWith("audio not decoded", StringComparison.Ordinal))
                 _status += " The sound could not be read in this browser, so serve timing uses the video only.";
             if (_crashNote is not null)
@@ -274,9 +279,16 @@
         {
             _status = "Cancelled.";
         }
+        catch (Exception ex) when (retryOnDownloadError && ex.Message.Contains("could not be downloaded", StringComparison.Ordinal))
+        {
+            // A dropped download (Safari: "Load failed"): one automatic retry on a new worker.
+            _status = "A download stopped; trying again...";
+            retry = true;
+        }
         catch (Exception ex)
         {
-            _status = $"The analysis failed: {ex.Message}";
+            // JSException messages carry the JS stack after the first line.
+            _status = $"The analysis failed: {ex.Message.Split('\n')[0].Trim()}";
         }
         finally
         {
@@ -286,6 +298,13 @@
             _tick = null;
             _cts?.Dispose();
             _cts = null;
+        }
+
+        if (retry)
+        {
+            StateHasChanged();
+            await Task.Delay(2000);
+            await RunAsync(retryOnDownloadError: false);
         }
     }
 

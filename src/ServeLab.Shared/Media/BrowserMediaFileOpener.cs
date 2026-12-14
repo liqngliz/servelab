@@ -36,7 +36,8 @@ public sealed class BrowserMediaFileOpener(IJSRuntime js) : IMediaFileOpener
             DurationSeconds: i.DurationSeconds,
             AudioSampleRateHz: i.AudioSampleRateHz,
             AudioChannels: i.AudioChannels,
-            AudioCodec: i.AudioCodec);
+            AudioCodec: i.AudioCodec,
+            SourceFps: i.SourceFps > i.NominalFps + 1 ? i.SourceFps : 0);
         return new BrowserMediaFileSession(_module, opened.SessionId, info, options);
     }
 
@@ -45,7 +46,7 @@ public sealed class BrowserMediaFileOpener(IJSRuntime js) : IMediaFileOpener
     private sealed record JsInfo(
         bool Supported, string? Error, string? Codec, int Width, int Height, int DisplayWidth, int DisplayHeight,
         int RotationDegrees, int FrameCount, double NominalFps, double DurationSeconds, int AudioSampleRateHz,
-        int AudioChannels, string? AudioCodec, string? FileName, long FileSizeBytes);
+        int AudioChannels, string? AudioCodec, string? FileName, long FileSizeBytes, double SourceFps);
 }
 
 /// <summary>Model run time spent in the worker for a browser media session.</summary>
@@ -70,7 +71,7 @@ internal sealed class BrowserMediaFileSession(
     public MediaFileInfo Info { get; } = info;
 
     public async Task<DeviceCheck> CheckDeviceAsync(CancellationToken cancellationToken = default) =>
-        await module.InvokeAsync<DeviceCheck>("selfTest", cancellationToken, sessionId);
+        await module.InvokeAsync<DeviceCheck>("selfTest", cancellationToken, sessionId, options.InferenceBackend);
 
     public double InferenceMs { get; private set; }
 

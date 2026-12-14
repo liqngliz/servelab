@@ -39,26 +39,49 @@
             let bytes = 0;
             const label = document.getElementById('loading-bytes');
             const update = () => { if (label) label.textContent = ` (${(bytes / 1048576).toFixed(1)} MB)`; };
-            Blazor.start({
-                loadBootResource(type, name, defaultUri, integrity) {
-                    if (type === 'dotnetjs') return defaultUri;
-                    return fetch(defaultUri, { cache: 'no-cache', integrity: integrity || undefined }).then((res) => {
-                        if (!res.ok || !res.body) return res;
-                        const reader = res.body.getReader();
-                        const body = new ReadableStream({
-                            async pull(controller) {
+            // Phones drop downloads (Safari: "Load failed"). Each boot file is read whole and retried up to three
+            // times, 1 s and 3 s apart; a body that breaks half way is retried too.
+            const fetchWithRetry = async (uri, integrity) => {
+                let last;
+                for (const wait of [0, 1000, 3000]) {
+                    if (wait) await new Promise((r) => setTimeout(r, wait));
+                    let counted = 0;
+                    try {
+                        const res = await fetch(uri, { cache: 'no-cache', integrity: integrity || undefined });
+                        if (!res.ok) { last = new Error(`HTTP ${res.status}`); if (res.status < 500) return res; continue; }
+                        const parts = [];
+                        if (res.body) {
+                            const reader = res.body.getReader();
+                            for (;;) {
                                 const { done, value } = await reader.read();
-                                if (done) { controller.close(); return; }
+                                if (done) break;
+                                parts.push(value);
+                                counted += value.byteLength;
                                 bytes += value.byteLength;
                                 update();
-                                controller.enqueue(value);
                             }
-                        });
+                        } else {
+                            parts.push(new Uint8Array(await res.arrayBuffer()));
+                        }
                         const headers = new Headers();
                         const type = res.headers.get('content-type');
                         if (type) headers.set('content-type', type);
-                        return new Response(body, { status: res.status, statusText: res.statusText, headers });
-                    });
+                        return new Response(new Blob(parts), { status: res.status, statusText: res.statusText, headers });
+                    } catch (err) {
+                        last = err;
+                        bytes -= counted;
+                        update();
+                    }
+                }
+                const note = document.querySelector('.loading-note');
+                if (note) note.innerHTML = 'The download stopped (' + String(last && last.message || last) +
+                    '). Check the connection and <a href="">reload the page</a>.';
+                throw last;
+            };
+            Blazor.start({
+                loadBootResource(type, name, defaultUri, integrity) {
+                    if (type === 'dotnetjs') return defaultUri;
+                    return fetchWithRetry(defaultUri, integrity);
                 }
             });
         })();
