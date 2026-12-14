@@ -116,8 +116,11 @@
     // "?backend=wasm" forces the CPU models (debugging; the device check picks otherwise). After a crash during the
     // analysis on the GPU, the CPU models are used until the page is reloaded with ?backend=webgpu.
     private string Backend => System.Text.RegularExpressions.Regex.Match(Nav.Uri, @"[?&]backend=(webgpu|wasm)\b") is { Success: true } m
-        ? m.Groups[1].Value : _cpuAfterCrash ? "wasm" : "webgpu";
+        ? m.Groups[1].Value : _cpuAfterCrash || _phoneOrTablet ? "wasm" : "webgpu";
     private bool _cpuAfterCrash;
+    // Phones and tablets run the models on the CPU: WebGPU in Safari on iPhone crashed the tab on the first analysis
+    // (15 Dec 2026, iPhone SE) and the CPU run after it worked. ?backend=webgpu overrides.
+    private bool _phoneOrTablet;
     private Microsoft.JSInterop.IJSObjectReference? _media;
     private string? _crashNote;
     private string? _lastCrumb;
@@ -129,6 +132,7 @@
         try
         {
             _media ??= await JS.InvokeAsync<Microsoft.JSInterop.IJSObjectReference>("import", "./js/mediaInterop.js");
+            _phoneOrTablet = await _media.InvokeAsync<bool>("isPhoneOrTablet");
             var crumb = await _media.InvokeAsync<string?>("lastCrumb");
             var cpuBefore = await _media.InvokeAsync<string?>("getFlag", "servelab.cpuModels") == "1";
             _cpuAfterCrash |= cpuBefore;

@@ -90,6 +90,32 @@ public sealed class LoadRetryE2ETests(ServeLabWebFixture fixture, ITestOutputHel
         }
     }
 
+    [Fact]
+    public async Task Iphone_RunsCpuModelsAt30Fps_WithoutLoadingTheGpuEngine()
+    {
+        await using var context = await fixture.Browser.NewContextAsync(new()
+        {
+            UserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1"
+        });
+        var page = await context.NewPageAsync();
+        var engines = new List<string>();
+        context.Request += (_, r) =>
+        {
+            if (r.Url.Contains("/lib/ort/", StringComparison.Ordinal))
+                lock (engines) engines.Add(r.Url[(r.Url.LastIndexOf('/') + 1)..]);
+        };
+        await page.GotoAsync($"{fixture.BaseUrl}/lab", new PageGotoOptions { WaitUntil = WaitUntilState.NetworkIdle });
+        await page.Locator("#lab-video-file").SetInputFilesAsync(Clip());
+        await page.Locator("[data-testid='btn-analyse']").ClickAsync();
+        await page.Locator("[data-testid='seed-panel']").WaitForAsync(Long);
+        var status = await page.Locator("[data-testid='import-status']").InnerTextAsync();
+        output.WriteLine($"{string.Join(", ", engines)} | {status}");
+        Assert.StartsWith("Measured 1 serve", status);
+        Assert.Matches(@"analysed at (29|30) fps", status);
+        Assert.Contains("ort.wasm.min.mjs", engines);
+        Assert.DoesNotContain(engines, e => e.Contains("webgpu", StringComparison.Ordinal) || e.Contains("asyncify", StringComparison.Ordinal));
+    }
+
     private static Task DropFirstAsync(IPage page, Regex url, List<string> dropped)
     {
         var done = 0;
