@@ -49,6 +49,10 @@
                 Median of @seed.ServeCount serve@(seed.ServeCount == 1 ? "" : "s")@(seed.DroppedCount > 0 ? $" ({seed.DroppedCount} left out: speed more than 30% from the others)" : "").
                 All values below are editable; Reset brings them back.
             </p>
+            @if (seed.ServeCount < 3)
+            {
+                <p class="lab-sub" data-testid="seed-small-sample">With fewer than 3 serves these values are rough: one off serve moves them. Analyse a set of 5 to 10 serves for steadier medians.</p>
+            }
             <p data-testid="seed-calls">
                 @seed.InCount in · @seed.FaultCount fault@(seed.CloseCount > 0 ? $" · {seed.CloseCount} too close to the line to call" : "")
             </p>

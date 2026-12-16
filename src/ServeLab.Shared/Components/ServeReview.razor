@@ -2,6 +2,7 @@
 @using System.Text.Json
 @using Microsoft.JSInterop
 @using ServeLab.Shared.Media
+@using ServeLab.Core.Physics
 @implements IAsyncDisposable
 @inject IJSRuntime JS
 
@@ -32,7 +33,7 @@
                         <strong>@(idx + 1)</strong> · @Clock(m.Serve.ContactSeconds)
                         @if (m.SpeedKmh is { } kmh && ServeSetSeeds.IsMeasured(m))
                         {
-                            <span> · @kmh.ToString("0", CultureInfo.InvariantCulture) km/h</span>
+                            <span data-testid="serve-speed"> · @kmh.ToString("0", CultureInfo.InvariantCulture)@(m.SpeedErrorBarKmh is > 0 and var bar ? $" ± {bar.ToString("0", CultureInfo.InvariantCulture)}" : "") km/h</span>
                             @if (m.TopspinRpm is { } top)
                             {
                                 <span class="lab-thumb-spin" title="@($"{top:0} topspin, {Math.Abs(m.SidespinRpm ?? 0):0} sidespin")"> · @double.Hypot(top, m.SidespinRpm ?? 0).ToString("0", CultureInfo.InvariantCulture) rpm</span>
@@ -298,12 +299,21 @@
     {
         { CameraDisputed: true } => "not measured (court unsure)",
         { NotMeasuredReason: { } why } => $"not measured ({why})",
-        _ when !ServeSetSeeds.IsMeasured(m) => "not measured",
+        _ when !ServeSetSeeds.IsMeasured(m) => $"not measured ({MissingWhy(m)})",
         { IsCloseCall: true } => "close",
         { IsNetFault: true } => "net",
         { Result: ServeResult.In } => "in",
         { Result: ServeResult.Fault } => m.CallDetail ?? "fault",
         _ => "not measured"
+    };
+
+    // ServeSetSeeds.IsMeasured failed without a stated reason: say which check did.
+    private static string MissingWhy(ServeMeasurement m) => m switch
+    {
+        { SpeedKmh: null or <= 0 } => "no speed fit",
+        { SpeedKmh: { } k } when k <= ServePhysicsFitter.MinLaunchSpeedKmh + 0.5 || k >= ServePhysicsFitter.MaxLaunchSpeedKmh - 0.5 => "speed stopped at the fit limit",
+        { Result: ServeResult.Unknown } => "in or out not decided",
+        _ => "landing not found"
     };
 
     private static string CallClass(ServeMeasurement m) => m switch

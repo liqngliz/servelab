@@ -45,6 +45,10 @@
             <p class="lab-import-clock" data-testid="import-engine">@_engineNote</p>
         }
     }
+    @if (!string.IsNullOrEmpty(_framingNote))
+    {
+        <p class="lab-import-status" data-testid="framing-note" role="status">@_framingNote</p>
+    }
     <ServeReview Result="_result" InputId="lab-video-file" Device="_deviceCheck" OnExcludedChanged="OnExcludedChanged" />
 </section>
 
@@ -192,12 +196,44 @@
     private CancellationTokenSource? _tick;
     private DateTime _startedUtc;
     private string? _engineNote;
+    // Early feedback (HANDOFF.md section 4): court and player seen in sample frames before a long analysis.
+    private string? _framingNote;
     private DeviceCheck? _deviceCheck;
     private VideoAnalysisResult? _result;
     private double _fraction;
     private string _status = "Film 5 to 10 serves, landscape if you can, with the camera about 6 m behind the baseline you serve from, then pick the video.";
 
     private Task RunAsync() => RunAsync(retryOnDownloadError: true);
+
+    // Three frames at 25 / 50 / 75% of the video: court lines and a player, before minutes of analysis.
+    // Null when both are found; the analysis runs either way.
+    private static async Task<string?> FramingNoteAsync(
+        IMediaFileSession session, ICourtSequenceDetector court, IPoseDetector pose, bool checkCourt, CancellationToken ct)
+    {
+        var frames = new List<VideoFrame>(3);
+        foreach (var at in new[] { 0.25, 0.50, 0.75 })
+        {
+            var t = session.Info.DurationSeconds * at;
+            await foreach (var f in session.ReadFramesAsync(t, t + 0.5, null, ct))
+            {
+                frames.Add(f);
+                break;
+            }
+        }
+        if (frames.Count == 0)
+            return null;
+
+        var courtSeen = !checkCourt || (await court.CalibrateSequenceAsync(frames, ct)).FrameCalibrations.Any(c => c.IsValid);
+        var poses = await pose.DetectPoseAsync(frames, ct);
+        var playerSeen = poses.Any(p => p.People is { Count: > 0 });
+        return (courtSeen, playerSeen) switch
+        {
+            (true, true) => null,
+            (false, true) => "Early check: the court lines were not found in sample frames. Serves may not be measured; film from behind the baseline with the whole court in view, or calibrate the court by hand when the analysis ends.",
+            (true, false) => "Early check: no player was found in sample frames. Keep the server in view, from behind the baseline.",
+            _ => "Early check: neither the court lines nor a player were found in sample frames. Film from behind the baseline with the whole court and the server in view."
+        };
+    }
 
     private async Task RunAsync(bool retryOnDownloadError)
     {
@@ -206,6 +242,8 @@
         var ct = _cts.Token;
         _startedUtc = DateTime.UtcNow;
         _engineNote = null;
+        _framingNote = null;
+        ResetStageClock();
         _tick = new CancellationTokenSource();
         _ = TickAsync(_tick.Token);
         _fraction = 0;
@@ -247,6 +285,16 @@
                 : session.CreateCourtDetector(noMasks);
             var pipeline = new ServeAnalysisPipeline(
                 new ServeDetector(pose, ball, noMasks, progress: progress, practiceSet: true), court, ball, pose, progress: progress);
+
+            if (session.Info.DurationSeconds > SingleServeMaxSeconds)
+            {
+                _status = "Checking the framing...";
+                StateHasChanged();
+                // Advice only: any failure here leaves no note and the analysis goes on.
+                try { _framingNote = await FramingNoteAsync(session, court, pose, checkCourt: manual is null, ct); }
+                catch (Exception ex) when (ex is not OperationCanceledException) { _framingNote = null; }
+                StateHasChanged();
+            }
 
             VideoAnalysisResult result;
             if (session.Info.DurationSeconds <= SingleServeMaxSeconds)
@@ -346,17 +394,107 @@
         }
     }
 
+    // Time left from stage timings (owner rule 2026-12-16): after 3 serve candidates are checked, each remaining
+    // candidate costs about its check time twice (check, then measure). Once measuring starts, the measured time per
+    // serve takes over. Single-serve clips keep the progress-bar estimate.
+    private DateTime? _checkStartUtc;
+    private DateTime _lastCheckDoneUtc;
+    private int _checksDone;
+    private int _checksTotal;
+    private DateTime? _measureStartUtc;
+    private int _measuresDone;
+    private int _measuresTotal;
+
+    private void TrackStage(string stage)
+    {
+        var now = DateTime.UtcNow;
+        if (System.Text.RegularExpressions.Regex.Match(stage, @"^Checking serve candidates \((\d+) of (\d+)\)") is { Success: true } c)
+        {
+            _checkStartUtc ??= now;
+            var done = int.Parse(c.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) - 1;
+            if (done > _checksDone) { _checksDone = done; _lastCheckDoneUtc = now; }
+            _checksTotal = int.Parse(c.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+        }
+        else if (System.Text.RegularExpressions.Regex.Match(stage, @"^Measuring serve (\d+) of (\d+)") is { Success: true } m)
+        {
+            if (_measureStartUtc is null)
+            {
+                _measureStartUtc = now;
+                // The last candidate check finished when measuring began.
+                if (_checksTotal > _checksDone) { _checksDone = _checksTotal; _lastCheckDoneUtc = now; }
+            }
+            _measuresDone = int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) - 1;
+            _measuresTotal = int.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+        }
+    }
+
+    private TimeSpan? _shownLeft;
+    private DateTime _shownAtUtc;
+
+    private void ResetStageClock()
+    {
+        _shownLeft = null;
+        _checkStartUtc = null;
+        _measureStartUtc = null;
+        _checksDone = _checksTotal = _measuresDone = _measuresTotal = 0;
+    }
+
+    private TimeSpan? StageTimeLeft(DateTime now)
+    {
+        if (_measureStartUtc is { } ms && _measuresTotal > 0)
+        {
+            double perServe;
+            if (_measuresDone > 0)
+                perServe = (now - ms).TotalSeconds / _measuresDone;
+            else if (_checkStartUtc is { } cs0 && _checksDone > 0)
+                perServe = (_lastCheckDoneUtc - cs0).TotalSeconds / _checksDone;
+            else
+                return null;
+            var spentOnCurrent = _measuresDone > 0 ? 0 : (now - ms).TotalSeconds;
+            return TimeSpan.FromSeconds(Math.Max(0, (_measuresTotal - _measuresDone) * perServe - spentOnCurrent));
+        }
+
+        if (_checkStartUtc is { } cs && _checksDone >= 3 && _checksTotal > 0)
+        {
+            var perCheck = (_lastCheckDoneUtc - cs).TotalSeconds / _checksDone;
+            var left = (2 * _checksTotal - _checksDone) * perCheck - (now - _lastCheckDoneUtc).TotalSeconds;
+            return TimeSpan.FromSeconds(Math.Max(0, left));
+        }
+
+        return null;
+    }
+
     private string ClockText
     {
         get
         {
-            var elapsed = DateTime.UtcNow - _startedUtc;
+            var now = DateTime.UtcNow;
+            var elapsed = now - _startedUtc;
             var text = $"{Format(elapsed)} elapsed";
-            // Rough: stages do not take time in proportion to their share of the bar.
-            if (_fraction >= 0.08 && elapsed.TotalSeconds >= 20)
+            TimeSpan? left = null;
+            TimeSpan? stageEstimate;
+            try { stageEstimate = StageTimeLeft(now); } catch (Exception) { stageEstimate = null; }
+            if (stageEstimate is { } stageLeft)
+                left = stageLeft;
+            else if (_checkStartUtc is not null && _measureStartUtc is null)
+                return text + " · time left shown after 3 serve candidates";
+            // Single-serve clips: progress bar share (rough: stages are not proportional to their share).
+            else if (_checkStartUtc is null && _fraction >= 0.08 && elapsed.TotalSeconds >= 20)
+                left = TimeSpan.FromSeconds(elapsed.TotalSeconds * (1 - _fraction) / _fraction);
+            if (left is { } l)
             {
-                var left = TimeSpan.FromSeconds(elapsed.TotalSeconds * (1 - _fraction) / _fraction);
-                text += $" · roughly {(left.TotalMinutes >= 1 ? $"{Math.Ceiling(left.TotalMinutes):0} min" : "under a minute")} left";
+                // Counts down: never above the last shown value minus the time since, unless the countdown has
+                // fallen far behind the estimate (below a quarter of it).
+                if (_shownLeft is { } prev)
+                {
+                    var counted = prev - (now - _shownAtUtc);
+                    if (l > counted && counted.TotalSeconds >= 0.25 * l.TotalSeconds)
+                        l = counted;
+                }
+                if (l < TimeSpan.Zero) l = TimeSpan.Zero;
+                _shownLeft = l;
+                _shownAtUtc = now;
+                text += $" · roughly {(l.TotalMinutes >= 1 ? $"{Math.Ceiling(l.TotalMinutes):0} min" : "under a minute")} left";
             }
             return text;
         }
@@ -390,6 +528,8 @@
             owner._status = $"{value.Stage}... {value.Fraction:P0}";
             _ = owner.InvokeAsync(() => owner.CrumbAsync($"analysis:{value.Stage}"));
             owner._fraction = value.Fraction;
+            // Display only: a timing problem must never stop the analysis.
+            try { owner.TrackStage(value.Stage); } catch (Exception) { owner.ResetStageClock(); }
             _ = owner.InvokeAsync(owner.StateHasChanged);
         }
     }

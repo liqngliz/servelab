@@ -1128,7 +1128,20 @@ function alignTriples(triples) {
     return out;
 }
 
+// Reuse must never fail an analysis: on any error but a download error, clear the cache and run this request
+// the old way (the caller's own triples).
 async function runWasb(m) {
+    if (m.reuse === false) return runWasbOnce(m);
+    try {
+        return await runWasbOnce(m);
+    } catch (err) {
+        if (err?.download) throw err;
+        wasbCache = new Map();
+        return runWasbOnce({ ...m, reuse: false });
+    }
+}
+
+async function runWasbOnce(m) {
     // onnxruntime-web 1.31.1: the WebGPU NHWC layout conversion gives wrong WASB heatmaps (max ~0.06 instead of
     // ~0.86 on the same frames); the NCHW layout matches the WASM and native results.
     const wasbBackend = m.backend === 'webgpu' ? 'webgpu-nchw' : m.backend;

@@ -53,6 +53,9 @@ public sealed class ServeLabVideoE2ETests(ServeLabWebFixture fixture)
             await Assertions.Expect(page.Locator("#seed-spin-split")).ToContainTextAsync("topspin ·");
             await Assertions.Expect(page.Locator("#seed-height")).ToContainTextAsync($"{height.ToString("F2", CultureInfo.InvariantCulture)} m");
             await Assertions.Expect(page.Locator("[data-testid='seed-summary']")).ToContainTextAsync("Median of 1 serve");
+            // HANDOFF.md section 4: one serve is too small a sample; each serve shows its speed uncertainty.
+            await Assertions.Expect(page.Locator("[data-testid='seed-small-sample']")).ToContainTextAsync("fewer than 3 serves");
+            await Assertions.Expect(page.Locator("[data-testid='serve-speed']")).ToContainTextAsync("±");
 
             // Device check ran before the analysis and is in the diagnostics report.
             await Assertions.Expect(page.Locator("[data-testid='diagnostics-text']")).ToContainTextAsync("\"GpuDiff\"");
@@ -113,11 +116,11 @@ public sealed class ServeLabVideoE2ETests(ServeLabWebFixture fixture)
     {
         var paths = ValidationPaths.Discover();
         var clip = Directory.GetFiles(paths.ClipsBlurredDir, "practice_01_*.mp4").Single();
-        var blank = Path.Combine(Path.GetTempPath(), "servelab-no-serve.mp4");
+        var blank = Path.Combine(Path.GetTempPath(), "servelab-no-serve-15s.mp4");
         if (!File.Exists(blank))
         {
             using var ffmpeg = System.Diagnostics.Process.Start("ffmpeg",
-                ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=3", "-pix_fmt", "yuv420p", "-c:v", "libx264", blank])!;
+                ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=15", "-pix_fmt", "yuv420p", "-c:v", "libx264", blank])!;
             await ffmpeg.WaitForExitAsync();
         }
 
@@ -139,6 +142,8 @@ public sealed class ServeLabVideoE2ETests(ServeLabWebFixture fixture)
 
             await AnalyseAsync(blank);
             await Assertions.Expect(page.Locator("[data-testid='import-status']")).ToContainTextAsync("No serve");
+            // Longer than a single-serve clip: the early framing check warned before the analysis.
+            await Assertions.Expect(page.Locator("[data-testid='framing-note']")).ToContainTextAsync("neither the court lines nor a player");
             await Assertions.Expect(page.Locator("[data-testid='seed-panel']")).ToHaveCountAsync(0);
             await Assertions.Expect(page.Locator("#impact-speed")).ToHaveTextAsync(manualSpeed);
 
@@ -151,6 +156,40 @@ public sealed class ServeLabVideoE2ETests(ServeLabWebFixture fixture)
             await page.Locator("#reset").ClickAsync();
             await Assertions.Expect(page.Locator("[data-testid='seed-panel']")).ToHaveCountAsync(0);
             await Assertions.Expect(page.Locator("#impact-speed")).ToHaveTextAsync(manualSpeed);
+        }
+        finally
+        {
+            await page.CloseAsync();
+        }
+    }
+
+    // Time left: shown once 3 serve candidates are checked, then only counts down.
+    [Fact]
+    [Trait("Category", "FullDataset")]
+    public async Task ServeLab_FullVideo_TimeLeftAfterThreeCandidates_CountsDown()
+    {
+        var video = Path.Combine(ValidationPaths.Discover().FullVideosDir, "d1-match_full_blurred.mp4");
+        var page = await fixture.Browser.NewPageAsync();
+        try
+        {
+            await page.GotoAsync($"{fixture.BaseUrl}/lab", new PageGotoOptions { WaitUntil = WaitUntilState.NetworkIdle });
+            await page.Locator("#lab-video-file").SetInputFilesAsync(video);
+            await page.Locator("[data-testid='btn-analyse']").ClickAsync();
+            var clock = page.Locator("[data-testid='import-clock']");
+            await page.Locator("[data-testid='import-status']").Filter(new() { HasTextRegex = new(@"Checking serve candidates \(([4-9]|\d\d+) of") }).WaitForAsync(Long);
+            static int Minutes(string t) =>
+                System.Text.RegularExpressions.Regex.Match(t, @"roughly (\d+) min") is { Success: true } m ? int.Parse(m.Groups[1].Value) : t.Contains("under a minute") ? 0 : -1;
+            await Assertions.Expect(clock).ToContainTextAsync("left");
+            var readings = new List<int>();
+            for (var i = 0; i < 5; i++)
+            {
+                readings.Add(Minutes(await clock.InnerTextAsync()));
+                await page.WaitForTimeoutAsync(5_000);
+            }
+            Assert.DoesNotContain(-1, readings);
+            for (var i = 1; i < readings.Count; i++)
+                Assert.True(readings[i] <= readings[i - 1], $"time left went up: {string.Join(", ", readings)}");
+            await page.Locator("[data-testid='btn-cancel']").ClickAsync();
         }
         finally
         {
