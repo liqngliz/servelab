@@ -78,7 +78,7 @@
         <div class="lab-export">
             @if (_exportReady is null)
             {
-                <button class="lab-chip" @onclick="PrepareExportAsync" disabled="@_exporting" data-testid="btn-export">Prepare analysis and clips</button>
+                <button class="lab-chip" @onclick="PrepareExportAsync" disabled="@_exporting" data-testid="btn-export">Download analysis</button>
                 <small> The results (JSON and a table) and a video of each serve used in your stats, with the tracking, speed, spin and call drawn in. Stays on this device.</small>
             }
             else
