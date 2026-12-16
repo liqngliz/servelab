@@ -22,6 +22,12 @@
     <ProjectReference Include="..\ServeLab.Core\ServeLab.Core.csproj" />
   </ItemGroup>
 
+  <!-- Saved analyses are read back with reflection JSON (AnalysisArchive.FromJson): keep the model constructors. -->
+  <ItemGroup>
+    <TrimmerRootAssembly Include="ServeLab.Pipeline" />
+    <TrimmerRootAssembly Include="ServeLab.Core" />
+  </ItemGroup>
+
   <Target Name="RestoreJsVendorAssets" BeforeTargets="CopyJsVendorAssets" Condition="!Exists('node_modules')">
     <Exec Command="npm ci" WorkingDirectory="$(MSBuildProjectDirectory)" />
   </Target>

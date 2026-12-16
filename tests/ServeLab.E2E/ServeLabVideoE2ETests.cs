@@ -80,35 +80,51 @@ public sealed class ServeLabVideoE2ETests(ServeLabWebFixture fixture)
             await thumb.ClickAsync();
             await Assertions.Expect(page.Locator("[data-testid='serve-player']")).ToBeVisibleAsync();
             await page.WaitForFunctionAsync("() => { const v = document.querySelector('.lab-player video'); return v && v.currentTime > 0.2; }", null, new() { Timeout = 30_000 });
-            var playing = await page.EvaluateAsync<string>("() => { const v = document.querySelector('.lab-player video'); return v.dataset.clip + '|' + v.src.slice(0, 5) + '|' + v.duration.toFixed(2); }");
-            Assert.StartsWith("serve|blob:", playing);
-            var drawn = await page.EvaluateAsync<int>(@"() => {
-                const c = document.querySelector('.lab-player canvas');
-                const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
-                let n = 0;
-                for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++;
-                return n;
-            }");
-            Assert.True(drawn > 500, $"Expected court lines on the overlay canvas, got {drawn} drawn pixels.");
+            var playing = await page.EvaluateAsync<string>("() => { const v = document.querySelector('.lab-player video'); return v.dataset.clip + '|' + v.src.slice(0, 5); }");
+            if (playing.StartsWith("serve|"))
+            {
+                // Before the serve video is rendered: the cut clip with the overlay drawn live on the canvas.
+                Assert.StartsWith("serve|blob:", playing);
+                var drawn = await page.EvaluateAsync<int>(@"() => {
+                    const c = document.querySelector('.lab-player canvas');
+                    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+                    let n = 0;
+                    for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++;
+                    return n;
+                }");
+                Assert.True(drawn > 500, $"Expected court lines on the overlay canvas, got {drawn} drawn pixels.");
+            }
+            // The serve video renders in the background after the analysis; the player then shows that same video.
+            await Assertions.Expect(page.Locator("[data-testid='serve-player']")).ToHaveAttributeAsync("data-rendered", "1", new() { Timeout = 60_000 });
+            await Assertions.Expect(page.Locator("[data-testid='render-status']")).ToContainTextAsync("Serve videos ready: 1 of 1");
+            await page.Locator("[data-testid='btn-replay']").ClickAsync();
+            await page.WaitForFunctionAsync("() => { const v = document.querySelector('.lab-player video'); return v && v.dataset.clip === 'rendered' && v.currentTime > 0.2; }", null, new() { Timeout = 30_000 });
+            // No native controls over the caption: Play / pause and the seek bar under the video.
+            Assert.False(await page.EvaluateAsync<bool>("() => document.querySelector('.lab-player video').controls"));
+            await page.Locator("[data-testid='btn-play']").ClickAsync();
+            Assert.True(await page.EvaluateAsync<bool>("() => document.querySelector('.lab-player video').paused"));
+            Assert.True(int.Parse(await page.Locator("[data-testid='player-seek']").InputValueAsync()) > 0);
 
-            // Export: JSON, CSV and the serve's clip (downloads where the browser cannot share files).
-            var downloads = new List<IDownload>();
-            page.Download += (_, d) => downloads.Add(d);
-            await page.EvaluateAsync("() => { navigator.canShare = undefined; }");
+            // Export: one zip, downloaded as soon as it is packed (no second tap off the iPhone).
+            var downloadTask = page.WaitForDownloadAsync(new() { Timeout = 120_000 });
             await page.Locator("[data-testid='btn-export']").ClickAsync();
-            // Step 1 renders the serve video with the overlay and caption; step 2 saves (its own tap on a phone).
-            await page.Locator("[data-testid='btn-export-save']").ClickAsync(new() { Timeout = 60_000 });
-            await Assertions.Expect(page.Locator("[data-testid='export-status']")).ToContainTextAsync("Downloaded 3 files", new() { Timeout = 30_000 });
-            var names = downloads.Select(d => d.SuggestedFilename).ToList();
-            Assert.Equal(3, names.Count);
-            Assert.Contains(names, n => n.EndsWith(".csv"));
-            Assert.Contains(names, n => n.EndsWith(".json"));
-            Assert.Contains(names, n => n.EndsWith("-serve01.mp4") || n.EndsWith("-serve01.webm"));
-            var jsonPath = await downloads.Single(d => d.SuggestedFilename.EndsWith(".json")).PathAsync();
-            Assert.Contains(speed.ToString("F1", CultureInfo.InvariantCulture)[..3], await File.ReadAllTextAsync(jsonPath));
-            var clipPath = await downloads.Single(d => d.SuggestedFilename.Contains("-serve01.")).PathAsync();
-            Assert.True(new FileInfo(clipPath).Length > 10_000, "clip too small");
-            File.Copy(clipPath, Path.Combine(Path.GetTempPath(), "servelab-export-" + Path.GetFileName(downloads.Single(d => d.SuggestedFilename.Contains("-serve01.")).SuggestedFilename)), true);
+            var download = await downloadTask;
+            Assert.Matches(@"^servelab-\d{8}-\d{4}\.zip$", download.SuggestedFilename);
+            await Assertions.Expect(page.Locator("[data-testid='export-status']")).ToContainTextAsync("Downloaded servelab-", new() { Timeout = 30_000 });
+            var zipPath = Path.Combine(Path.GetTempPath(), "servelab-export-" + download.SuggestedFilename);
+            await download.SaveAsAsync(zipPath);
+            using (var zip = System.IO.Compression.ZipFile.OpenRead(zipPath))
+            {
+                var names = zip.Entries.Select(e => e.FullName).ToList();
+                Assert.Contains("analysis.json", names);
+                Assert.Contains("serves.csv", names);
+                Assert.Contains("thumbnails/serve01.jpg", names);
+                var clipEntry = zip.Entries.Single(e => e.FullName is "serve01.mp4" or "serve01.webm");
+                Assert.True(clipEntry.Length > 10_000, "clip too small");
+                using var json = new StreamReader(zip.GetEntry("analysis.json")!.Open());
+                Assert.Contains(speed.ToString("F1", CultureInfo.InvariantCulture)[..3], await json.ReadToEndAsync());
+                System.IO.Compression.ZipFileExtensions.ExtractToFile(clipEntry, Path.Combine(Path.GetTempPath(), "servelab-export-" + clipEntry.Name), true);
+            }
 
             // Use in stats: unticking the only serve removes the seed; ticking it again restores the measured values.
             await Assertions.Expect(page.Locator("[data-testid='serve-use-summary']")).ToContainTextAsync("Stats use 1 of 1 serves");
@@ -117,6 +133,37 @@ public sealed class ServeLabVideoE2ETests(ServeLabWebFixture fixture)
             await Assertions.Expect(page.Locator("[data-testid='serve-use-summary']")).ToContainTextAsync("Stats use 0 of 1 serves (1 unticked by you)");
             await page.Locator("[data-testid='serve-use']").CheckAsync();
             await Assertions.Expect(page.Locator("#seed-speed")).ToContainTextAsync(expected);
+
+            // Open the saved zip: the same seed comes back, with the thumbnail and the saved serve video.
+            await page.Locator("[data-testid='archive-file']").SetInputFilesAsync(zipPath);
+            await Assertions.Expect(page.Locator("[data-testid='import-status']")).ToContainTextAsync("Opened a saved analysis of 1 serve", new() { Timeout = 30_000 });
+            await Assertions.Expect(page.Locator("#seed-speed")).ToContainTextAsync(expected);
+            await Assertions.Expect(thumb.Locator("img")).ToHaveAttributeAsync("src", new System.Text.RegularExpressions.Regex("^blob:"), new() { Timeout = 30_000 });
+            await Assertions.Expect(page.Locator("[data-testid='serve-player']")).ToHaveAttributeAsync("data-clips", "1");
+            await thumb.ClickAsync();
+            await page.WaitForFunctionAsync("() => { const v = document.querySelector('.lab-player video'); return v && v.dataset.clip === 'saved' && v.currentTime > 0.2; }", null, new() { Timeout = 30_000 });
+            // Downloading again from the opened analysis repacks the saved video.
+            var again = page.WaitForDownloadAsync(new() { Timeout = 60_000 });
+            await page.Locator("[data-testid='btn-export']").ClickAsync();
+            var againPath = Path.Combine(Path.GetTempPath(), "servelab-export-again.zip");
+            await (await again).SaveAsAsync(againPath);
+            using (var zip = System.IO.Compression.ZipFile.OpenRead(againPath))
+                Assert.Contains(zip.Entries, e => e.FullName is "serve01.mp4" or "serve01.webm");
+
+            // iPhone: the share sheet needs a fresh tap, so the packed zip waits behind "Save to Files".
+            await page.GetByRole(AriaRole.Button, new() { Name = "Done" }).ClickAsync();
+            await page.EvaluateAsync(@"() => {
+                Object.defineProperty(navigator, 'userAgent', { get: () => 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X)' });
+                navigator.canShare = () => true;
+                navigator.share = async (d) => { window.__shared = d.files.map(f => f.name); };
+            }");
+            await page.Locator("[data-testid='btn-export']").ClickAsync();
+            await Assertions.Expect(page.Locator("[data-testid='export-ready']")).ToContainTextAsync(".zip", new() { Timeout = 60_000 });
+            await page.Locator("[data-testid='btn-export-save']").ClickAsync();
+            await Assertions.Expect(page.Locator("[data-testid='export-status']")).ToContainTextAsync("Saved servelab-");
+            var shared = await page.EvaluateAsync<string[]>("() => window.__shared");
+            Assert.Single(shared);
+            Assert.EndsWith(".zip", shared[0]);
 
             await page.Locator("[data-testid='btn-clear-seed']").ClickAsync();
             await Assertions.Expect(page.Locator("[data-testid='seed-panel']")).ToHaveCountAsync(0);

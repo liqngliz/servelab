@@ -758,3 +758,66 @@
   gap: 6px;
   font-size: 0.85rem;
 }
+
+.lab-chip-primary {
+    background: var(--court);
+    border-color: var(--court);
+    color: #fff;
+    font-weight: 600;
+}
+
+.lab-chip-primary:disabled {
+    opacity: 0.75;
+    cursor: progress;
+}
+
+.lab-export {
+    margin-top: 14px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+}
+
+.lab-export-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.lab-export progress {
+    width: 100%;
+    margin: 8px 0 2px;
+}
+
+.lab-export small,
+.lab-export-ready {
+    display: block;
+    color: var(--mute);
+    font-size: 13px;
+    margin: 6px 0 0;
+}
+
+.lab-export-ready {
+    color: var(--ink);
+    font-size: 15px;
+    margin: 0 0 8px;
+}
+
+.lab-import-saved {
+    margin-top: 10px;
+    color: var(--mute);
+    font-size: 13px;
+}
+
+.lab-player-frame {
+    cursor: pointer;
+}
+
+.lab-player-seek {
+    width: 100%;
+    max-width: 960px;
+    display: block;
+    margin: 6px 0 0;
+    accent-color: var(--court);
+}

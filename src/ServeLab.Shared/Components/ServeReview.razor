@@ -54,12 +54,15 @@
             }
         </div>
 
-        <div class="lab-player" hidden="@(_selected < 0)" data-testid="serve-player" data-clips="@_clipsReady">
-            <div class="lab-player-frame" style="aspect-ratio: @AspectRatio">
-                <video @ref="_video" muted playsinline controls></video>
+        <div class="lab-player" hidden="@(_selected < 0)" data-testid="serve-player" data-clips="@_clipsReady" data-rendered="@_rendered">
+            @* No native controls: they would cover the caption line drawn at the bottom of the serve video. *@
+            <div class="lab-player-frame" style="aspect-ratio: @AspectRatio" @onclick="TogglePlayAsync" title="Tap to play or pause">
+                <video @ref="_video" muted playsinline></video>
                 <canvas @ref="_canvas" aria-hidden="true"></canvas>
             </div>
+            <input class="lab-player-seek" type="range" min="0" max="1000" value="0" @ref="_seek" aria-label="Position in the serve" data-testid="player-seek" />
             <div class="lab-player-bar">
+                <button class="lab-chip" @onclick="TogglePlayAsync" data-testid="btn-play">Play / pause</button>
                 <span data-testid="player-caption">@PlayerCaption</span>
                 <button class="lab-chip" @onclick="ReplayAsync" data-testid="btn-replay">Replay</button>
                 <button class="lab-chip" @onclick="CloseAsync">Close</button>
@@ -67,7 +70,8 @@
             <small class="lab-player-key">
                 <span class="key-court">Blue lines: court found</span> ·
                 <span class="key-ball">pink dots: ball detections</span> ·
-                <span class="key-path">yellow line: fitted flight</span>
+                <span class="key-path">yellow line: fitted flight</span> ·
+                <span>white ring: ball at contact</span>
             </small>
             @if (!string.IsNullOrEmpty(_error))
             {
@@ -75,19 +79,46 @@
             }
         </div>
 
-        <div class="lab-export">
-            @if (_exportReady is null)
+        <div class="lab-export" data-testid="export-panel" data-state="@_exportState">
+            @switch (_exportState)
             {
-                <button class="lab-chip" @onclick="PrepareExportAsync" disabled="@_exporting" data-testid="btn-export">Download analysis</button>
-                <small> The results (JSON and a table) and a video of each serve used in your stats, with the tracking, speed, spin and call drawn in. Stays on this device.</small>
-            }
-            else
-            {
-                <button class="lab-chip" @onclick="SaveExportAsync" disabled="@_exporting" data-testid="btn-export-save">Save @_exportReady files</button>
-            }
-            @if (_exported is { } exported)
-            {
-                <small data-testid="export-status"> @exported</small>
+                case ExportState.Working:
+                    <div class="lab-export-row">
+                        <button class="lab-chip lab-chip-primary" disabled data-testid="btn-export">Preparing download...</button>
+                        <button class="lab-chip" @onclick="CancelExport" data-testid="btn-export-cancel">Cancel</button>
+                    </div>
+                    <progress max="1" value="@_exportFraction"></progress>
+                    <small data-testid="export-status" aria-live="polite">@_exported</small>
+                    break;
+                case ExportState.Ready:
+                    <p class="lab-export-ready" data-testid="export-ready">Your analysis is ready: <strong>@_zipName</strong> (@Mb(_zipBytes)).</p>
+                    <div class="lab-export-row">
+                        <button class="lab-chip lab-chip-primary" @onclick="SaveExportAsync" data-testid="btn-export-save">Save to Files</button>
+                        <button class="lab-chip" @onclick="ResetExportUi">Cancel</button>
+                    </div>
+                    <small data-testid="export-status" aria-live="polite">@(_exported ?? "Opens the share sheet: pick Save to Files, AirDrop or a chat.")</small>
+                    break;
+                case ExportState.Done:
+                    <div class="lab-export-row">
+                        <span data-testid="export-status" aria-live="polite">@_exported</span>
+                        <button class="lab-chip" @onclick="SaveExportAsync" data-testid="btn-export-again">@(_zipNeedsTap ? "Save again" : "Download again")</button>
+                        <button class="lab-chip" @onclick="ResetExportUi">Done</button>
+                    </div>
+                    break;
+                default:
+                    <div class="lab-export-row">
+                        <button class="lab-chip lab-chip-primary" @onclick="PrepareExportAsync" data-testid="btn-export">Download analysis</button>
+                    </div>
+                    @if (!Archived && _renderTotal > 0)
+                    {
+                        <small data-testid="render-status">@(_rendered < _renderTotal ? $"Making serve videos in the background: {_rendered} of {_renderTotal} ready." : $"Serve videos ready: {_rendered} of {_renderTotal}.")</small>
+                    }
+                    <small>One .zip with the results (JSON and a table), a thumbnail of each serve and a video of each serve used in your stats, with the tracking, speed, spin and call drawn in. Open it again later with Open saved analysis. Stays on this device.</small>
+                    @if (_exported is { } note)
+                    {
+                        <small data-testid="export-status"> @note</small>
+                    }
+                    break;
             }
         </div>
 
@@ -116,90 +147,132 @@
     /// <summary>Indices into Result.Measurements the user unticked; raised on every change.</summary>
     [Parameter] public EventCallback<IReadOnlySet<int>> OnExcludedChanged { get; set; }
 
-    private HashSet<int> _excluded = [];
-    private bool _exporting;
-    private string? _exported;
+    /// <summary>The result was opened from a saved analysis zip: thumbnails and serve videos come from the zip.</summary>
+    [Parameter] public bool Archived { get; set; }
 
-    private int? _exportReady;
-    private string? _exportName;
-    private string? _exportJson;
-    private string? _exportCsv;
+    /// <summary>Serves unticked when the result was saved (0-based), applied when a new result arrives.</summary>
+    [Parameter] public IReadOnlySet<int>? InitialExcluded { get; set; }
+
+    private enum ExportState { Idle, Working, Ready, Done }
+
+    private HashSet<int> _excluded = [];
+    private ExportState _exportState;
+    private string? _exported;
+    private double _exportFraction;
+    private bool _exportCancel;
+    private string? _zipName;
+    private long _zipBytes;
+    private bool _zipNeedsTap;
+
+    private sealed record ExportBuilt(string Name, long Bytes, int Missing, bool NeedsTap, bool Downloaded);
+
+    private static string Mb(long bytes) => bytes >= 1_000_000
+        ? $"{(bytes / 1e6).ToString("0.0", CultureInfo.InvariantCulture)} MB"
+        : $"{Math.Max(1, bytes / 1000)} KB";
 
     private HashSet<int> UsedIndices(VideoAnalysisResult r) => r.Measurements.Select((m, i) => (m, i))
         .Where(x => ServeSetSeeds.IsMeasured(x.m) && x.m.Serve.ServerEnd == CourtEnd.Near && !_excluded.Contains(x.i))
         .Select(x => x.i).ToHashSet();
 
-    // Step 1: JSON, CSV and one rendered video per used serve (seconds each, so progress is shown).
+    private void CancelExport() => _exportCancel = true;
+
+    private void ResetExportUi()
+    {
+        _exportState = ExportState.Idle;
+        _exported = null;
+    }
+
+    // One tap: render a video per used serve (real time, so progress is shown), pack one zip, then download it.
+    // An iPhone needs a fresh tap for the share sheet, so there the zip waits behind "Save to Files".
     private async Task PrepareExportAsync()
     {
-        if (_module is null || Result is not { } r)
+        if (_module is null || Result is not { } r || _exportState == ExportState.Working)
             return;
-        _exporting = true;
-        _exported = "Preparing...";
+        _exportState = ExportState.Working;
+        _exportCancel = false;
+        _exportFraction = 0;
+        _exported = "Getting the results ready...";
         StateHasChanged();
         try
         {
             await _module.InvokeVoidAsync("resetExport");
             var name = $"servelab-{DateTime.Now:yyyyMMdd-HHmm}";
             var used = UsedIndices(r);
-            _exportJson = JsonSerializer.Serialize(new
-            {
-                app = "ServeLab",
-                exportedUtc = DateTime.UtcNow,
-                video = r.Metadata,
-                servesUsedInStats = used.Order().Select(i => i + 1),
-                result = r
-            }, ExportJson);
-            var csv = new System.Text.StringBuilder("serve,contact_s,contact_height_m,used_in_stats,speed_kmh,speed_error_kmh,travel_kmh,end_kmh,topspin_rpm,sidespin_rpm,call,not_measured\n");
-            for (var i = 0; i < r.Measurements.Count; i++)
-            {
-                var m = r.Measurements[i];
-                string N(double? v) => v?.ToString("0.0", CultureInfo.InvariantCulture) ?? "";
-                csv.Append(CultureInfo.InvariantCulture, $"{i + 1},{m.Serve.ContactSeconds.ToString("0.000", CultureInfo.InvariantCulture)},{(m.ContactHeightM is > 0 and var ch ? ch.ToString("0.00", CultureInfo.InvariantCulture) : "")},{(used.Contains(i) ? "yes" : "no")},{N(m.SpeedKmh)},{N(m.SpeedErrorBarKmh)},{N(m.FlightAverageSpeedKmh)},{N(m.FlightEndSpeedKmh)},{N(m.TopspinRpm)},{N(m.SidespinRpm)},\"{CallText(m).Replace("\"", "'")}\",\"{(m.NotMeasuredReason ?? "").Replace("\"", "'")}\"\n");
-            }
-            _exportCsv = csv.ToString();
-            _exportName = name;
+            var json = AnalysisArchive.ToJson(r, used, DateTime.UtcNow);
+            var csv = AnalysisArchive.ToCsv(r, used, CallText);
 
             var order = used.Order().ToList();
-            var made = 0;
             for (var k = 0; k < order.Count; k++)
             {
+                if (_exportCancel)
+                {
+                    ResetExportUi();
+                    _exported = "Download cancelled.";
+                    return;
+                }
                 var i = order[k];
                 var m = r.Measurements[i];
                 _exported = $"Making serve video {k + 1} of {order.Count}...";
+                _exportFraction = (double)k / (order.Count + 1);
                 StateHasChanged();
                 var (st, en) = ClipWindow(m);
-                if (await _module.InvokeAsync<bool>("renderServeClip", InputId, name, $"serve{i + 1:00}", st, en,
-                        ToJs(m.Overlay, r.Metadata), Caption(i, m), ContactPoint(m)))
-                    made++;
+                await _module.InvokeAsync<bool>("renderServeClip", InputId, name, AnalysisArchive.ServeLabel(i), st, en,
+                    ToJs(m.Overlay, r.Metadata), Caption(i, m), ContactPoint(m));
             }
-            _exportReady = 2 + made;
-            _exported = made == order.Count ? null : $"{order.Count - made} serve video(s) could not be made in this browser.";
+            if (_exportCancel)
+            {
+                ResetExportUi();
+                _exported = "Download cancelled.";
+                return;
+            }
+            _exported = "Packing the zip...";
+            _exportFraction = (double)order.Count / (order.Count + 1);
+            StateHasChanged();
+            var labels = Enumerable.Range(0, r.Measurements.Count).Select(AnalysisArchive.ServeLabel).ToArray();
+            var thumbs = Enumerable.Range(0, r.Measurements.Count).Select(i => i < _thumbs.Count ? _thumbs[i] : "").ToArray();
+            var built = await _module.InvokeAsync<ExportBuilt>("buildExport", name, json, csv, thumbs, labels);
+            _zipName = built.Name;
+            _zipBytes = built.Bytes;
+            _zipNeedsTap = built.NeedsTap;
+            var missing = built.Missing > 0 ? $" {built.Missing} serve video{(built.Missing == 1 ? "" : "s")} could not be made in this browser; the results are complete." : "";
+            if (built.NeedsTap)
+            {
+                _exportState = ExportState.Ready;
+                _exported = missing.Length > 0 ? missing.Trim() : null;
+            }
+            else
+            {
+                _exportState = ExportState.Done;
+                _exported = $"Downloaded {built.Name} ({Mb(built.Bytes)}).{missing}";
+            }
         }
         catch (JSException ex)
         {
-            _exported = $"Could not prepare: {ex.Message.Split('\n')[0]}";
-        }
-        finally
-        {
-            _exporting = false;
+            _exportState = ExportState.Idle;
+            _exported = $"Could not prepare the download: {ex.Message.Split('\n')[0]}";
         }
     }
 
-    // Step 2: its own tap, so the iPhone share sheet may open.
+    // Its own tap, so the iPhone share sheet may open; also "Download again".
     private async Task SaveExportAsync()
     {
-        if (_module is null || _exportName is null)
+        if (_module is null || _zipName is null)
             return;
         try
         {
-            _exported = await _module.InvokeAsync<string>("savePrepared", _exportName, _exportJson, _exportCsv);
+            var how = await _module.InvokeAsync<string>("saveExport");
+            if (how == "cancelled")
+            {
+                _exported = "Not saved yet: tap Save to Files and pick a place.";
+                return;
+            }
+            _exportState = ExportState.Done;
+            _exported = how == "shared" ? $"Saved {_zipName} ({Mb(_zipBytes)})." : $"Downloaded {_zipName} ({Mb(_zipBytes)}).";
         }
         catch (JSException ex)
         {
             _exported = $"Could not save: {ex.Message.Split('\n')[0]}";
         }
-        _exportReady = null;
     }
 
     // Caption parts, drawn on one line: impact speed, spin, call, contact height.
@@ -229,13 +302,6 @@
         return Math.Abs(p.T - m.Serve.ContactSeconds) <= 0.25 ? [p.T, p.X, p.Y] : null;
     }
 
-    private static readonly JsonSerializerOptions ExportJson = new()
-    {
-        WriteIndented = true,
-        Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() },
-        NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals
-    };
-
     private string UseSummary
     {
         get
@@ -254,8 +320,7 @@
     {
         if (e.Value is bool on && on) _excluded.Remove(index);
         else _excluded.Add(index);
-        _exportReady = null;
-        _exported = null;
+        ResetExportUi();
         await OnExcludedChanged.InvokeAsync(new HashSet<int>(_excluded));
     }
 
@@ -325,6 +390,13 @@
     private IJSObjectReference? _module;
     private ElementReference _video;
     private ElementReference _canvas;
+    private ElementReference _seek;
+
+    private async Task TogglePlayAsync()
+    {
+        if (_module is not null && _selected >= 0)
+            await _module.InvokeVoidAsync("togglePlay", _video);
+    }
 
     private string AspectRatio
     {
@@ -338,6 +410,43 @@
     }
 
     private int _clipsReady;
+    private int _rendered;
+    private int _renderTotal;
+
+    // Serves whose video can go in the download: measured from the near end, ticked or not.
+    private static List<int> RenderOrder(VideoAnalysisResult r) => r.Measurements.Select((m, i) => (m, i))
+        .Where(x => ServeSetSeeds.IsMeasured(x.m) && x.m.Serve.ServerEnd == CourtEnd.Near && x.m.Overlay is not null)
+        .Select(x => x.i).ToList();
+
+    // Renders each serve video (tracking, contact ring and numbers drawn in) as soon as the results are in, one at a
+    // time in real time, so the player shows it and the download is ready without waiting.
+    private async Task PrerenderAsync(VideoAnalysisResult r)
+    {
+        var order = RenderOrder(r);
+        _renderTotal = order.Count;
+        _rendered = 0;
+        foreach (var i in order)
+        {
+            if (_module is null || !ReferenceEquals(Result, r))
+                return;
+            var m = r.Measurements[i];
+            var (st, en) = ClipWindow(m);
+            try
+            {
+                if (await _module.InvokeAsync<bool>("ensureRendered", InputId, AnalysisArchive.ServeLabel(i), st, en,
+                        ToJs(m.Overlay, r.Metadata), Caption(i, m), ContactPoint(m)) && ReferenceEquals(Result, r))
+                    _rendered++;
+            }
+            catch (JSException)
+            {
+            }
+            catch (JSDisconnectedException)
+            {
+                return;
+            }
+            await InvokeAsync(StateHasChanged);
+        }
+    }
 
     // Thumbnail focus: the ball at contact with the server below it ([x, y, w, h] normalised); null = whole frame.
     private static double[]? ThumbCrop(ServeMeasurement m)
@@ -367,11 +476,12 @@
         if (ReferenceEquals(Result, _shownFor))
             return;
         _shownFor = Result;
-        _excluded = [];
-        _exportReady = null;
-        _exported = null;
+        _excluded = InitialExcluded?.ToHashSet() ?? [];
+        ResetExportUi();
         _thumbs = [];
         _clipsReady = 0;
+        _rendered = 0;
+        _renderTotal = 0;
         _selected = -1;
         _error = null;
         if (Result is not { Measurements.Count: > 0 } result)
@@ -382,6 +492,14 @@
             _module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/serveReview.js");
             _userAgent ??= await _module.InvokeAsync<string>("userAgent");
             await _module.InvokeVoidAsync("stop");
+            await _module.InvokeVoidAsync("resetRenders");
+            if (Archived)
+            {
+                var labels = Enumerable.Range(0, result.Measurements.Count).Select(AnalysisArchive.ServeLabel).ToArray();
+                _thumbs = (await _module.InvokeAsync<string[]>("archiveThumbnails", (object)labels)).ToList();
+                _clipsReady = (await _module.InvokeAsync<string[]>("archiveClipLabels", (object)labels)).Length;
+                return;
+            }
             var times = result.Measurements.Select(m => m.Serve.ContactSeconds).ToArray();
             var crops = result.Measurements.Select(ThumbCrop).ToArray();
             _thumbs = (await _module.InvokeAsync<string[]>("thumbnails", InputId, times, ThumbWidth, crops)).ToList();
@@ -389,6 +507,8 @@
             // Cut each serve into its own clip once, so playback never seeks through the whole session file.
             var windows = result.Measurements.Select(m => ClipWindow(m)).Select(w => new[] { w.Start, w.End }).ToArray();
             _clipsReady = await _module.InvokeAsync<int>("prepareClips", InputId, windows);
+            StateHasChanged();
+            _ = PrerenderAsync(result);
         }
         catch (JSException ex)
         {
@@ -414,7 +534,14 @@
         var (start, end) = ClipWindow(m);
         try
         {
-            await _module.InvokeVoidAsync("play", _video, _canvas, InputId, start, end, ToJs(m.Overlay, Result.Metadata));
+            await _module.InvokeVoidAsync("bindSeek", _video, _seek);
+            if (Archived)
+            {
+                await _module.InvokeVoidAsync("playArchived", _video, _canvas, AnalysisArchive.ServeLabel(_selected));
+                return;
+            }
+            await _module.InvokeVoidAsync("play", _video, _canvas, InputId, start, end, ToJs(m.Overlay, Result.Metadata),
+                AnalysisArchive.ServeLabel(_selected), Caption(_selected, m), ContactPoint(m));
         }
         catch (JSException ex)
         {

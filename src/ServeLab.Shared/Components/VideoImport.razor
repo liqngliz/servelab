@@ -38,7 +38,12 @@
     {
         <p class="lab-import-status" data-testid="framing-note" role="status">@_framingNote</p>
     }
-    <ServeReview Result="_result" InputId="lab-video-file" Device="_deviceCheck" OnExcludedChanged="OnExcludedChanged" />
+    <div class="lab-import-row lab-import-saved">
+        <label for="lab-archive-file">Or open a saved analysis (.zip from Download analysis):</label>
+        <input id="lab-archive-file" type="file" accept=".zip,application/zip" disabled="@(_cts is not null)" @onchange="OpenArchiveAsync" aria-label="Saved analysis zip" data-testid="archive-file" />
+    </div>
+    <ServeReview Result="_result" InputId="@(_archived ? "lab-archive-file" : "lab-video-file")" Archived="_archived" InitialExcluded="_initialExcluded"
+                 Device="_deviceCheck" OnExcludedChanged="OnExcludedChanged" />
 </section>
 
 @code {
@@ -75,6 +80,37 @@
     [Parameter] public EventCallback<IReadOnlySet<int>> OnExcludedChanged { get; set; }
 
     private CancellationTokenSource? _cts;
+    private bool _archived;
+    private IReadOnlySet<int>? _initialExcluded;
+    private IJSObjectReference? _reviewModule;
+
+    // A saved analysis zip: results, calls and serve videos come back without the source video or a new analysis.
+    private async Task OpenArchiveAsync(ChangeEventArgs _)
+    {
+        if (_cts is not null)
+            return;
+        _status = "Opening the saved analysis...";
+        StateHasChanged();
+        try
+        {
+            _reviewModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/serveReview.js");
+            var json = await _reviewModule.InvokeAsync<string>("openArchive", "lab-archive-file");
+            var (result, excluded) = AnalysisArchive.FromJson(json);
+            _framingNote = null;
+            _archived = true;
+            _initialExcluded = excluded;
+            _result = result;
+            _status = $"Opened a saved analysis of {result.Measurements.Count} serve{(result.Measurements.Count == 1 ? "" : "s")}" +
+                      $" ({(result.Metadata.DurationSeconds / 60).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)} min video).";
+            await OnAnalysed.InvokeAsync(result);
+            if (excluded.Count > 0)
+                await OnExcludedChanged.InvokeAsync(excluded);
+        }
+        catch (Exception ex) when (ex is FormatException or JSException)
+        {
+            _status = $"Could not open the saved analysis: {ex.Message.Split('\n')[0].Trim()}";
+        }
+    }
 
     // "?backend=wasm" forces the CPU models (debugging; the device check picks otherwise). After a crash during the
     // analysis on the GPU, the CPU models are used until the page is reloaded with ?backend=webgpu.
@@ -281,6 +317,8 @@
                 _status += " The sound could not be read in this browser, so serve timing uses the video only.";
             if (_crashNote is not null)
                 _status += " " + _crashNote;
+            _archived = false;
+            _initialExcluded = null;
             _result = result;
             await OnAnalysed.InvokeAsync(result);
         }

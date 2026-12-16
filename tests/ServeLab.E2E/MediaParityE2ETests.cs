@@ -26,7 +26,9 @@ public sealed class MediaParityE2ETests(ServeLabWebFixture fixture, ITestOutputH
     public async Task BrowserMedia_AllPresets_MatchFfmpegTimestampsDimensionsAndAudioOnsets()
     {
         var dataRoot = Path.Combine(Directory.GetParent(fixture.RepoRoot)!.FullName, "serve-app-handoff", "servelab-data");
+        // every-second-frame/ holds the 30 fps validation copy (PracticeFrameRateValidationTests), not a filming preset.
         var files = Directory.GetDirectories(Path.Combine(dataRoot, "converted"))
+            .Where(dir => Path.GetFileName(dir) != "every-second-frame")
             .SelectMany(dir => Directory.GetFiles(dir).Where(f => !f.EndsWith(".sha256", StringComparison.Ordinal)))
             .OrderBy(f => f, StringComparer.Ordinal)
             .ToList();
