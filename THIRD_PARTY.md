@@ -26,7 +26,7 @@ Every external package or pretrained model adopted in this repository is listed 
 
 | Model | Source | Licence | Notes |
 |---|---|---|---|
-| `WASB-SBDT` Tennis (`wasb_tennis_best.pth.tar` exported locally to `wasb_tennis.onnx`) | `github.com/nttcom/WASB-SBDT` (`MODEL_ZOO.md`) | MIT (Copyright (c) 2023 NTT Communications Corporation) | Weights kept outside Git. Trained on the NYCU/NCTU TrackNet tennis dataset; review dataset provenance before commercial distribution. |
+| `WASB-SBDT` Tennis (`wasb_tennis_best.pth.tar` exported locally to `wasb_tennis.onnx`) | `github.com/nttcom/WASB-SBDT` (`MODEL_ZOO.md`) | MIT (Copyright (c) 2023 NTT Communications Corporation) | Weights kept outside Git. Before commercial distribution, review the training data terms listed in the WASB-SBDT repository. |
 | `MoveNet MultiPose Lightning` (`movenet_multipose_lightning.onnx`) | Google / `huggingface.co/Xenova/movenet-multipose-lightning` | Apache-2.0 | Weights kept outside Git. Wrapped behind `IPoseDetector` (17 COCO keypoints) for drop-in replacement if higher accuracy is needed. |
 
 ## Fonts

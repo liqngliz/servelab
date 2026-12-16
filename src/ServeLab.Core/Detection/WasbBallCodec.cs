@@ -162,7 +162,7 @@ public static class WasbBallCodec
 
     /// <summary>
     /// Extracts the highest-scoring 8-connected blob above threshold with heatmap-weighted sub-pixel centroid
-    /// and motion-blur streak orientation (matches TracknetV2Postprocessor._detect_blob_concomp in WASB-SBDT).
+    /// and motion-blur streak orientation (matches the connected-component blob postprocessor in WASB-SBDT).
     /// </summary>
     public static HeatmapCandidate? ExtractBestCandidate(
         ReadOnlySpan<float> heatmap,

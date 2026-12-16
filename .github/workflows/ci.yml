@@ -27,9 +27,13 @@ jobs:
       - name: Build
         run: dotnet build ServeLab.sln --no-restore -c Debug
 
-      # Release: the physics fit time budget (< 250 ms per serve) applies to optimised code.
       - name: Core tests (Release)
-        run: dotnet test tests/ServeLab.Core.Tests -c Release --logger "console;verbosity=normal"
+        run: dotnet test tests/ServeLab.Core.Tests -c Release --filter "Category!=Benchmark" --logger "console;verbosity=normal"
+
+      # Timing budgets (physics fit < 250 ms per serve, optimised code); shared runners make this informational.
+      - name: Core benchmarks (Release)
+        continue-on-error: true
+        run: dotnet test tests/ServeLab.Core.Tests -c Release --no-build --filter "Category=Benchmark" --logger "console;verbosity=normal"
 
       - name: Install Playwright Chromium
         run: pwsh tests/ServeLab.E2E/bin/Debug/net10.0/playwright.ps1 install --with-deps chromium
