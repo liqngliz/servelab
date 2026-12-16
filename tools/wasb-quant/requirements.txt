@@ -1,0 +1,8 @@
+numpy==2.4.6
+onnx==1.23.2
+onnxruntime==1.32.0
+protobuf==7.37.0
+ml_dtypes==0.7.0
+flatbuffers==26.12.11
+packaging==26.4
+typing_extensions==4.16.0
