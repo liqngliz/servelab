@@ -1,9 +1,4 @@
-import * as ort from '../lib/ort/ort.webgpu.min.mjs';
-
-ort.env.wasm.wasmPaths = new URL('../lib/ort/', import.meta.url).href;
-// Keep WASM single-threaded so static hosting needs no COOP/COEP headers.
-ort.env.wasm.numThreads = 1;
-ort.env.wasm.simd = true;
+import { loadModelRuntime } from './modelRuntime.js';
 
 async function runInference({ modelFile, backend, passes, warmupPasses }) {
     if (backend === 'webgpu') {
@@ -16,6 +11,7 @@ async function runInference({ modelFile, backend, passes, warmupPasses }) {
         }
     }
 
+    const ort = await loadModelRuntime(backend === 'webgpu');
     const modelBytes = new Uint8Array(await modelFile.arrayBuffer());
 
     const tCreate0 = performance.now();
@@ -68,6 +64,7 @@ async function runInference({ modelFile, backend, passes, warmupPasses }) {
     return {
         backend,
         available: true,
+        threads: ort.env.wasm.numThreads,
         error: null,
         sessionCreateMs,
         warmupMs,

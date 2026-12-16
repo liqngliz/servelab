@@ -44,7 +44,7 @@
                 const within = (promise) => Promise.race([promise, new Promise((_, no) => setTimeout(() => no(new Error('timeout')), 3000))]);
                 try {
                     await within(navigator.serviceWorker.register('coi-sw.js'));
-                    if (!navigator.serviceWorker.controller && !sessionStorage.getItem('servelab.coiReload')) {
+                    if (!sessionStorage.getItem('servelab.coiReload')) {
                         await within(navigator.serviceWorker.ready);
                         sessionStorage.setItem('servelab.coiReload', '1');
                         location.reload();

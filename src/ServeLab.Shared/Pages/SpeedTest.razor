@@ -16,7 +16,7 @@
             <div><strong>Browser:</strong> @_caps.UserAgent</div>
             <div>
                 <strong>WebCodecs:</strong> @(_caps.HasWebCodecs ? "Available" : "Unavailable") ·
-                <strong>WebGPU:</strong> @(_caps.HasWebGpu ? "Available" : "Unavailable (WASM fallback)") ·
+                <strong>WebGPU:</strong> @(_caps.CpuOnly ? "Disabled on mobile" : _caps.HasWebGpu ? "Available" : "Unavailable (WASM fallback)") ·
                 <strong>CPU cores:</strong> @_caps.HardwareConcurrency
             </div>
         </div>
@@ -48,7 +48,10 @@
         <div class="sl-actions">
             <button class="sl-btn" disabled="@_busy" @onclick="RunAllAsync" data-testid="btn-run-all">Run all</button>
             <button class="sl-btn sl-btn-ghost" disabled="@_busy" @onclick="RunDecodeAsync" data-testid="btn-decode">Decode only</button>
-            <button class="sl-btn sl-btn-ghost" disabled="@_busy" @onclick='() => RunInferenceAsync("webgpu")' data-testid="btn-webgpu">WebGPU only</button>
+            @if (_caps is { CpuOnly: false })
+            {
+                <button class="sl-btn sl-btn-ghost" disabled="@_busy" @onclick='() => RunInferenceAsync("webgpu")' data-testid="btn-webgpu">WebGPU only</button>
+            }
             <button class="sl-btn sl-btn-ghost" disabled="@_busy" @onclick='() => RunInferenceAsync("wasm")' data-testid="btn-wasm">WebAssembly only</button>
             <button class="sl-btn sl-btn-ghost" disabled="@_busy" @onclick="RunPhysicsAsync" data-testid="btn-physics">Physics only</button>
         </div>
@@ -130,7 +133,7 @@
                         <td>@_wasm.TotalFrames</td>
                         <td>@_wasm.TotalInferenceMs.ToString("F1")</td>
                         <td data-testid="wasm-ms-per-frame">@WasmMsPerFrame.ToString("F2")</td>
-                        <td>@_wasm.Passes passes × @_wasm.FramesPerPass frames (@((_wasm.TotalInferenceMs / _wasm.Passes).ToString("F2")) ms/pass) · init @_wasm.SessionCreateMs.ToString("F0") ms</td>
+                        <td>@_wasm.Threads @(_wasm.Threads == 1 ? "thread" : "threads") · @_wasm.Passes passes × @_wasm.FramesPerPass frames (@((_wasm.TotalInferenceMs / _wasm.Passes).ToString("F2")) ms/pass) · init @_wasm.SessionCreateMs.ToString("F0") ms</td>
                     }
                 </tr>
                 <tr data-testid="row-physics-sim">
@@ -269,7 +272,7 @@
     private async Task RunAllAsync()
     {
         await RunDecodeAsync();
-        await RunInferenceAsync("webgpu");
+        if (_caps is { CpuOnly: false }) await RunInferenceAsync("webgpu");
         await RunInferenceAsync("wasm");
         await RunPhysicsAsync();
         _status = "All benchmarks finished.";
@@ -358,7 +361,7 @@
             await _module.DisposeAsync();
     }
 
-    private sealed record BrowserCapabilities(string UserAgent, int HardwareConcurrency, bool HasWebCodecs, bool HasWebGpu);
+    private sealed record BrowserCapabilities(string UserAgent, int HardwareConcurrency, bool HasWebCodecs, bool HasWebGpu, bool CpuOnly);
     private sealed record FileSummary(string Name, long SizeBytes);
     private sealed record DecodeResult(
         bool Supported,
@@ -383,5 +386,6 @@
         int FramesPerPass,
         int TotalFrames,
         double TotalInferenceMs,
-        int[] OutputShape);
+        int[] OutputShape,
+        int Threads = 1);
 }

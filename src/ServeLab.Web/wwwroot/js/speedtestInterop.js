@@ -1,6 +1,9 @@
+import { isPhoneOrTablet } from './mediaInterop.js';
+
 export async function getBrowserCapabilities() {
+    const cpuOnly = isPhoneOrTablet();
     let hasWebGpu = false;
-    if ('gpu' in navigator) {
+    if (!cpuOnly && 'gpu' in navigator) {
         try {
             hasWebGpu = (await navigator.gpu.requestAdapter()) !== null;
         } catch {
@@ -10,6 +13,7 @@ export async function getBrowserCapabilities() {
 
     return {
         userAgent: navigator.userAgent,
+        cpuOnly,
         hardwareConcurrency: navigator.hardwareConcurrency || 0,
         hasWebCodecs: typeof VideoDecoder !== 'undefined',
         hasWebGpu
