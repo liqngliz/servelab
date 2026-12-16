@@ -159,6 +159,15 @@ public sealed class FullVideoDetectionTests(ITestOutputHelper output, FullDatase
                             })
                             .ToList();
                         output.WriteLine($"      Miss@{m.ContactSeconds:F1}s traces: {(nearTraces.Count == 0 ? "NO PASS1 CAND" : string.Join(" | ", nearTraces))}");
+                        // Session finalisation can drop a confirmed candidate: "<rule> <contact>(...)".
+                        var drops = (d.FinalizeTraces ?? []).Where(tr =>
+                        {
+                            var parts = tr.Split(' ', 3);
+                            var num = parts.Length > 1 ? parts[1].Split('(')[0] : "";
+                            return double.TryParse(num, System.Globalization.CultureInfo.InvariantCulture, out var ct) && Math.Abs(ct - m.ContactSeconds) <= 0.5;
+                        }).ToList();
+                        if (drops.Count > 0)
+                            output.WriteLine($"      Miss@{m.ContactSeconds:F1}s dropped by: {string.Join(" | ", drops)}");
                     }
                 }
             }

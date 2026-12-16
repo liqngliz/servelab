@@ -108,6 +108,7 @@ Return a comparison table per device and variant with commands, versions, model 
 - [ ] For large speed errors, compare fitted contact and bounce times with visible frame brackets and usable audio. Vary timing, camera position and ball detections within their observed uncertainty. Report how much impact speed and spin change.
 - [ ] Check whether alternative launch angles or spin axes explain the same flight. Validate absolute impact speed and rpm with independent measurements before making accuracy claims.
 - [ ] Use available paired portrait and landscape footage and existing timestamps. Compare native 60 fps with frame-skipped 30 fps on the same serves. Record gaps in coverage without requesting manual labels.
+  - 2026-12-16, 60 vs 30 fps done for the practice full video ([PracticeFrameRateValidationTests](tests/ServeLab.Validation/PracticeFrameRateValidationTests.cs); every second frame, original timestamps, x264 CRF 12, native runner, comparison speed against the 55 labelled serves): native 59 fps 54/55 speeds, 40 within ±15%, 2 above 30%, median abs 7.0%, mean signed −0.1%; 30 fps 55/55, 44, 1, 7.9%, +2.1%. Paired (54): 30 fps − native median +0.6 km/h, median abs 3.5, max abs 75.3. Coverage: one serve measured only at 30 fps. Spin not compared yet; portrait/landscape pairs pending.
 
 ## 4. Finish the video workflow
 
