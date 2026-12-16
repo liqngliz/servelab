@@ -16,3 +16,7 @@ Tennis serve analysis from your own video: speed, spin, contact height and landi
 - Works with 720p 30 fps videos
 
 ![Serve Lab: flight path, chance in, and where serves land](docs/serve-lab.png)
+
+## License
+
+MIT, see [LICENSE](LICENSE). Third-party packages, models and fonts: [THIRD_PARTY.md](THIRD_PARTY.md).
