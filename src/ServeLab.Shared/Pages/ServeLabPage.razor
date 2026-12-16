@@ -574,8 +574,8 @@
                 <div class="lab-ctl">
                     <label for="rpm">Spin <output id="oRpm">@F0(_state.SpinRpm) rpm</output></label>
                     <div class="lab-row lab-spin-row">
-                        <input type="range" id="rpm" min="-3000" max="10000" step="50" value="@F(_state.SpinRpm)" @oninput="OnSpinInput" />
-                        <label class="lab-exact">Exact <input type="number" id="rpmExact" min="-5000" max="15000" step="50" value="@F0(_state.SpinRpm)" @onchange="OnSpinExactChange" /></label>
+                        <input type="range" id="rpm" min="-6000" max="10000" step="50" value="@F(_state.SpinRpm)" @oninput="OnSpinInput" />
+                        <label class="lab-exact">Exact <input type="number" id="rpmExact" min="-6000" max="15000" step="50" value="@F0(_state.SpinRpm)" @onchange="OnSpinExactChange" /></label>
                     </div>
                     @if (Math.Abs(_state.SpinRpm) > 4500)
                     {
@@ -647,7 +647,7 @@
     private const string StorageKey = "servelab";
     private const int MinLabSpeed = 40;
     private const int MaxLabSpeed = 250;
-    private const int MinExactSpin = -5000;
+    private const int MinExactSpin = -6000;
     private const int MaxExactSpin = 15000;
     private const int SweepDebounceMs = 180;
     private CancellationTokenSource? _sweepCts;

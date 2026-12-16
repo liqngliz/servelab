@@ -67,7 +67,7 @@ public sealed record ServeSetSeed(
         return state with
         {
             SpeedKmh = Fit(SpeedKmh * speedFraction, state.SpeedKmh, 40, 250),
-            SpinRpm = Math.Clamp(spinRpm, -5000, 15000),
+            SpinRpm = Math.Clamp(spinRpm, -6000, 15000),
             SpinTiltDeg = Math.Clamp(tiltDeg, -90, 90),
             Side = seedSide,
             AimFromCentreLineM = aimFromCentre,

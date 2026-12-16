@@ -35,6 +35,17 @@ public sealed class ServeLabScatterTests
         Assert.NotNull(sol.Zone);
     }
 
+    [Theory]
+    [InlineData(-6000.0)]
+    [InlineData(-3000.0)]
+    public void Backspin_DownToMinus6000_Solves(double rpm)
+    {
+        var sol = ServeLabSolver.Solve(ServeLabState.Default with { SpeedKmh = 120.0, SpinRpm = rpm });
+
+        Assert.True(double.IsFinite(sol.Odds.PIn));
+        Assert.NotNull(sol.Zone);
+    }
+
     [Fact]
     public void Zone_SamplesAreClassifiedTrimmedAndEdgesSplitClassChanges()
     {
