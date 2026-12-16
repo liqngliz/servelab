@@ -60,7 +60,8 @@ public sealed record ServeFitResult(
     IReadOnlyList<double>? FittedPathTimes = null,
     bool SpeedAtLimit = false,
     bool SpinAtLimit = false,
-    double SpinDataFraction = 0.0)
+    double SpinDataFraction = 0.0,
+    bool ContactTimeAtLimit = false)
 {
     /// <summary>
     /// Spin counts as measured when speed and both spin components are inside their bounds and the video, not the
@@ -196,8 +197,8 @@ public static class ServePhysicsFitter
             // No toss or audio contact: VisualContactSeconds is just ~0.5 frame before firstFlight, which is typically
             // 70-120 ms after true contact when blurred early frames are missed. Center weak prior ~85 ms earlier
             // with wide sigma so 3D baseline X0 + flight rays determine t0 without pulling speed up / bounce long.
-            priorT0 = tFirstFlight - 0.085;
-            sigT0 = 0.45;
+            priorT0 = tFirstFlight - UnbracketedContactLeadSeconds;
+            sigT0 = UnbracketedContactSigmaSeconds;
             t0Min = tFirstFlight - 0.28;
             t0Max = tFirstFlight + 0.005;
         }
@@ -480,7 +481,8 @@ public static class ServePhysicsFitter
             FittedPathTimes: pathTimes,
             SpeedAtLimit: speedAtLimit,
             SpinAtLimit: spinAtLimit,
-            SpinDataFraction: spinDataFraction);
+            SpinDataFraction: spinDataFraction,
+            ContactTimeAtLimit: contactTime <= t0Min + 0.004 || contactTime >= t0Max - 0.004);
     }
 
     /// <summary>
@@ -554,6 +556,18 @@ public static class ServePhysicsFitter
     }
 
     /// <summary>Pose contact heights below this add upward-launch starting points (underarm serves, 14 Dec 2026).</summary>
+    /// <summary>
+    /// Impact-time prior with no impact sound and no toss point bracketing the impact: this long before the first
+    /// tracked flight point (median 85 ms on the near-end validation clips, range 34-169 ms).
+    /// </summary>
+    public static double UnbracketedContactLeadSeconds { get; set; } = 0.085;
+
+    /// <summary>
+    /// Spread of that prior (s). 0.45 s let the fit drift late by 40-55 ms on five serves; 0.05 s (contact audit
+    /// 18 Dec 2026, near-end clips): impact error p90 33 ms, speed within 15% 59/70 vs 58/70, no serve over 30%.
+    /// </summary>
+    public static double UnbracketedContactSigmaSeconds { get; set; } = 0.05;
+
     public const double UnderarmContactHeightM = 1.65;
 
     private static List<double[]> BuildInitialSeeds(

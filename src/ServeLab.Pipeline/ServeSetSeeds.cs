@@ -25,7 +25,8 @@ public sealed record ServeSetSeed(
     int InCount = 0,
     int FaultCount = 0,
     int CloseCount = 0,
-    double? SidespinRpm = null)
+    double? SidespinRpm = null,
+    int UnreliableHeightCount = 0)
 {
     /// <summary>Spin rate of the median topspin and sidespin together (rpm), or null without a topspin value.</summary>
     public double? TotalSpinRpm => TopspinRpm is { } top ? double.Hypot(top, SidespinRpm ?? 0.0) : null;
@@ -126,7 +127,8 @@ public static class ServeSetSeeds
             // Median of the serves whose own fit measured spin (each serve already withholds spin it cannot pin
             // down). Low video quality marks it approximate (SpinRough) instead of hiding it (owner, 2026-12-17).
             TopspinRpm: Median(kept.Where(m => m.TopspinRpm.HasValue).Select(m => m.TopspinRpm!.Value)),
-            ContactHeightM: Median(kept.Where(m => m.ContactHeightM.HasValue).Select(m => m.ContactHeightM!.Value)),
+            // Heights the fit could not pin down (ServeMeasurement.ContactHeightUnreliable) stay out of the median.
+            ContactHeightM: Median(kept.Where(m => m.ContactHeightM.HasValue && !m.ContactHeightUnreliable).Select(m => m.ContactHeightM!.Value)),
             DepthInsideServiceLineM: Median(cleared.Select(m => ServiceBoxLengthM - m.BounceFromNetM!.Value)),
             AimScatterDeg: stats is { TrueScatterDeg: > 0 } ? stats.TrueScatterDeg : null,
             ScatterUncertain: stats?.IsScatterUncertain ?? true,
@@ -137,7 +139,8 @@ public static class ServeSetSeeds
             InCount: kept.Count(m => !m.IsCloseCall && m.Result == ServeResult.In),
             FaultCount: kept.Count(m => !m.IsCloseCall && m.Result == ServeResult.Fault),
             CloseCount: kept.Count(m => m.IsCloseCall),
-            SidespinRpm: Median(kept.Where(m => m.SidespinRpm.HasValue).Select(m => m.SidespinRpm!.Value)));
+            SidespinRpm: Median(kept.Where(m => m.SidespinRpm.HasValue).Select(m => m.SidespinRpm!.Value)),
+            UnreliableHeightCount: kept.Count(m => m.ContactHeightM.HasValue && m.ContactHeightUnreliable));
     }
 
     /// <summary>

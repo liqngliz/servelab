@@ -106,6 +106,19 @@ Return a comparison table per device and variant with commands, versions, model 
 ## 3. Verify speed and spin
 
 - [ ] For large speed errors, compare fitted contact and bounce times with visible frame brackets and usable audio. Vary timing, camera position and ball detections within their observed uncertainty. Report how much impact speed and spin change.
+- 2026-12-18, racket impact vs visual impact frames (`label-audit/check_d_contact.csv`, 72 near-end clips, [ContactReconstructionValidationTests](tests/ServeLab.Validation/ContactReconstructionValidationTests.cs)). No reference heights exist; timing scored, heights reported.
+
+  | | Impact error median / p90 / max | Last toss after impact | Speed ±15% | >30% | In/fault | Bounce adj. |
+  |---|---|---|---|---|---|---|
+  | Before | 14.0 / 48.5 / 148 ms | 4 (055, 063, 067, 071) | 57/70 | 0 | 67/72 | 0.603 m |
+  | After | 12.7 / 32.6 / 55 ms | 0 | 59/70 (sessions of five 61/70) | 0 | 66/72 | 0.603 m |
+
+  - Toss tail cleanup ([BallTracker.DropImplausibleTossTail](src/ServeLab.Core/Tracking/BallTracker.cs)): drops last toss points on the outgoing flight line, faster than the flight, or >90 px from the flight start; after a drop, toss points within 120 ms of the flight go too. Thresholds set on 17 tight brackets (13 genuine, 4 bad).
+  - Unbracketed impact prior ([ServePhysicsFitter](src/ServeLab.Core/Physics/ServePhysicsFitter.cs)): first flight − 85 ms, sigma 0.45 → 0.05 s (sweep 0.45 / 0.08 / 0.05 / 0.035 on the same clips; tuned and scored on one set).
+  - Impact pinned to the visual frame (oracle): single-window speed ±15% 66/70 vs 62/70 as tracked; remaining late impacts are unbracketed practice serves 43–55 ms late (041, 049, 055, 070, 080).
+  - `ContactHeightUnreliable` ([ServeAnalysisPipeline.ContactHeightNote](src/ServeLab.Pipeline/ServeAnalysisPipeline.cs)): fit at its impact-time limit; unbracketed with no impact sound and fit >25 ms from the flight-start prior (5 of 6 impacts >40 ms off, 15 of 72 flagged); or fit height >0.50 m from the pose reach. UI shows "Contact height unreliable"; seed height median leaves them out.
+  - In/fault −1: serve-063 now long (bounce 0.74 m past the service line; label In with its own bounce 0.20 m past). Far-end (report only): adjusted bounce 0.582 → 0.721 m, speed ±15% 11/17 unchanged.
+  - Open: racket head not detected; pose reach has no timing (wrist peak time not kept); serve-055 still +49 ms and not flagged.
 - [ ] Check whether alternative launch angles or spin axes explain the same flight. Validate absolute impact speed and rpm with independent measurements before making accuracy claims.
 - [ ] Use available paired portrait and landscape footage and existing timestamps. Compare native 60 fps with frame-skipped 30 fps on the same serves. Record gaps in coverage without requesting manual labels.
   - 2026-12-16, 60 vs 30 fps done for the practice full video ([PracticeFrameRateValidationTests](tests/ServeLab.Validation/PracticeFrameRateValidationTests.cs); every second frame, original timestamps, x264 CRF 12, native runner, comparison speed against the 55 labelled serves): native 59 fps 54/55 speeds, 40 within ±15%, 2 above 30%, median abs 7.0%, mean signed −0.1%; 30 fps 55/55, 44, 1, 7.9%, +2.1%. Paired (54): 30 fps − native median +0.6 km/h, median abs 3.5, max abs 75.3. Coverage: one serve measured only at 30 fps. Spin not compared yet; portrait/landscape pairs pending.

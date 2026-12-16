@@ -127,6 +127,10 @@ public static class BallTracker
         var smoothedFlight = SmoothWithKalman2D(trimmedFlight, diag);
         var smoothedPost = postBounceRaw.Count >= 2 ? SmoothWithKalman2D(postBounceRaw, diag) : postBounceRaw;
 
+        // 6b. A missed early flight can leave an outgoing ball, a glitch or a still ball at the end of the toss: drop
+        // such points so they never bound the racket impact (contact audit 18 Dec 2026, serve-055/063/067/071).
+        tossPoints = DropImplausibleTossTail(tossPoints, smoothedFlight);
+
         // 7. Compute contact bracket [LastTossSeconds, FirstFlightSeconds] and sub-frame contact estimate.
         double? lastTossSec = tossPoints.Count > 0 ? tossPoints[^1].TimestampSeconds : null;
         var firstFlightSec = smoothedFlight[0].TimestampSeconds;
@@ -1004,6 +1008,52 @@ public static class BallTracker
 
         // The vertex point at bestSplit may be the last toss frame (if speed jumps right after it).
         return (flightRaw.Take(bestSplit + 1).ToList(), flightRaw.Skip(bestSplit + 1).ToList());
+    }
+
+    // Toss-tail checks against the first three flight points (validated on the 17 tight near-end brackets, where the
+    // impact lies between toss and flight in 13 and after the "last toss" in 4):
+    //  - on the outgoing line: within 6 px of the backward-extrapolated flight and moving the same way (cos >= 0.95);
+    //  - faster than the served ball (> 1.3x the first flight speed): a toss near its apex is slow;
+    //  - more than 90 px from the backward-extrapolated flight start: not the ball that was hit.
+    // After a drop, the remaining toss points within 120 ms of the flight go too.
+    public static List<TrackedBallPoint> DropImplausibleTossTail(List<TrackedBallPoint> toss, IReadOnlyList<TrackedBallPoint> flight)
+    {
+        if (toss.Count == 0 || flight.Count < 3)
+            return toss;
+        var f0 = flight[0];
+        var dtF = flight[2].TimestampSeconds - f0.TimestampSeconds;
+        if (dtF <= 1e-4)
+            return toss;
+        var fvx = (flight[2].X - f0.X) / dtF;
+        var fvy = (flight[2].Y - f0.Y) / dtF;
+        var fSpeed = Math.Sqrt(fvx * fvx + fvy * fvy);
+        var kept = toss.ToList();
+        while (kept.Count > 0)
+        {
+            var t1 = kept[^1];
+            var back = t1.TimestampSeconds - f0.TimestampSeconds;
+            var offLine = Math.Sqrt(Math.Pow(t1.X - (f0.X + fvx * back), 2) + Math.Pow(t1.Y - (f0.Y + fvy * back), 2));
+            var bad = offLine > 90.0;
+            if (!bad && kept.Count >= 2)
+            {
+                var t0 = kept[^2];
+                var dt = Math.Max(1e-3, t1.TimestampSeconds - t0.TimestampSeconds);
+                var tvx = (t1.X - t0.X) / dt;
+                var tvy = (t1.Y - t0.Y) / dt;
+                var tSpeed = Math.Sqrt(tvx * tvx + tvy * tvy);
+                var cos = (tvx * fvx + tvy * fvy) / Math.Max(1e-6, tSpeed * fSpeed);
+                bad = tSpeed > 1.3 * fSpeed || (offLine <= 6.0 && cos >= 0.95);
+            }
+            if (!bad)
+                break;
+            kept.RemoveAt(kept.Count - 1);
+        }
+        // Once the tail held a point that was not the toss, its neighbours near impact are suspect too (serve-063 and
+        // serve-071 kept a second post-impact point): no toss point within 120 ms of the flight, so nothing brackets
+        // the impact and the fit places it from the flight.
+        if (kept.Count < toss.Count)
+            kept.RemoveAll(p => f0.TimestampSeconds - p.TimestampSeconds <= 0.12);
+        return kept;
     }
 
     private static List<TrackedBallPoint> CollectTossPoints(

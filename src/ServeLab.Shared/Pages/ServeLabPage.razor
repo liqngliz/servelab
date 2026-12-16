@@ -85,7 +85,13 @@
                 </div>
                 <div>
                     <dt>Contact height</dt>
-                    <dd id="seed-height">@(seed.ContactHeightM is { } h ? $"{F2(h)} m" : "Not measured")</dd>
+                    <dd id="seed-height">@(seed.ContactHeightM is { } h ? $"{F2(h)} m" : seed.UnreliableHeightCount > 0 ? "Contact height unreliable" : "Not measured")</dd>
+                    @if (seed.UnreliableHeightCount > 0)
+                    {
+                        <dd class="lab-speed-detail" id="seed-height-note">@(seed.ContactHeightM is null
+                            ? "The ball was not tracked near racket impact; your height setting is kept"
+                            : $"{seed.UnreliableHeightCount} of {seed.ServeCount} serves left out: the ball was not tracked near racket impact")</dd>
+                    }
                 </div>
                 <div>
                     <dt>Landing depth</dt>

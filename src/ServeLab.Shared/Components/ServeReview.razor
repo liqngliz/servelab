@@ -71,7 +71,7 @@
                 <span class="key-court">Blue lines: court found</span> ·
                 <span class="key-ball">pink dots: ball detections</span> ·
                 <span class="key-path">yellow line: fitted flight</span> ·
-                <span>white ring: ball at contact</span>
+                <span>white ring: estimated racket impact</span>
             </small>
             @if (!string.IsNullOrEmpty(_error))
             {
@@ -288,19 +288,24 @@
                 : "spin not measured",
             CallText(m) is var call && call.Length > 0 ? char.ToUpperInvariant(call[0]) + call[1..] : call
         };
-        if (m.ContactHeightM is > 0 and var h)
+        if (m.ContactHeightUnreliable)
+            parts.Add("contact height unreliable");
+        else if (m.ContactHeightM is > 0 and var h)
             parts.Add($"contact {h.ToString("0.00", CultureInfo.InvariantCulture)} m");
         return parts.ToArray();
     }
 
-    // [t, x, y] of the ball at contact in overlay pixels, or null.
-    private static double[]? ContactPoint(ServeMeasurement m)
+    private static OverlayPoint? FittedImpact(ServeMeasurement measurement)
     {
-        if (m.Overlay is not { Ball.Count: > 0 } o)
+        if (measurement.Overlay is not { FittedPath.Count: > 0 } overlay)
             return null;
-        var p = o.Ball.MinBy(b => Math.Abs(b.T - m.Serve.ContactSeconds));
-        return Math.Abs(p.T - m.Serve.ContactSeconds) <= 0.25 ? [p.T, p.X, p.Y] : null;
+        // Projection can skip samples outside the camera view. Only the initial sample is impact.
+        var start = overlay.FittedPath[0];
+        return start.T == measurement.Serve.ContactSeconds ? start : null;
     }
+
+    private static double[]? ContactPoint(ServeMeasurement measurement) =>
+        FittedImpact(measurement) is { } impact ? [impact.T, impact.X, impact.Y] : null;
 
     private string UseSummary
     {
@@ -350,6 +355,7 @@
                     cameraDisputed = m.CameraDisputed,
                     bounce = new[] { R2(m.BounceFromNetM), R2(m.BounceFromCentreM) },
                     height = R2(m.ContactHeightM),
+                    heightNote = m.ContactHeightNote,
                     spin = R1(m.TopspinRpm),
                     sidespin = R1(m.SidespinRpm),
                     totalSpin = R1(m.TopspinRpm is { } top ? double.Hypot(top, m.SidespinRpm ?? 0) : null),
@@ -451,10 +457,7 @@
     // Thumbnail focus: the ball at contact with the server below it ([x, y, w, h] normalised); null = whole frame.
     private static double[]? ThumbCrop(ServeMeasurement m)
     {
-        if (m.Overlay is not { Ball.Count: > 0 } o || o.ImageWidth <= 0 || o.ImageHeight <= 0)
-            return null;
-        var p = o.Ball.MinBy(b => Math.Abs(b.T - m.Serve.ContactSeconds));
-        if (Math.Abs(p.T - m.Serve.ContactSeconds) > 0.25)
+        if (m.Overlay is not { ImageWidth: > 0, ImageHeight: > 0 } o || FittedImpact(m) is not { } p)
             return null;
         double w = o.ImageWidth, h = o.ImageHeight;
         var cw = Math.Min(w, 0.36 * Math.Max(w, h));

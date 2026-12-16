@@ -209,7 +209,7 @@ export async function renderServeClip(inputId, name, label, start, end, overlay,
 // caption line at the bottom centre (the font shrinks to fit the width). `ctx` is in overlay pixels.
 function drawExtras(ctx, overlay, t, caption, contact) {
     const k = overlay.width / 1280;
-    if (contact && t >= contact[0] - 0.02) {
+    if (contact && t >= contact[0]) {
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 3 * k;
         ctx.beginPath();

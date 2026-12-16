@@ -143,7 +143,9 @@ public sealed record ServeMeasurement(
     ServeOverlay? Overlay = null,
     bool CameraDisputed = false,
     string? NotMeasuredReason = null,
-    string? SpinNotMeasuredReason = null);
+    string? SpinNotMeasuredReason = null,
+    bool ContactHeightUnreliable = false,
+    string? ContactHeightNote = null);
 
 /// <summary>Pixel point (display pixels of the source video) at a time in seconds.</summary>
 public readonly record struct OverlayPoint(double T, double X, double Y);

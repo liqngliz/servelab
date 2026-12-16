@@ -332,6 +332,8 @@ public sealed class ServeAnalysisPipeline(
             BounceSigmaCentreM: fit.BounceSigmaCentreM,
             IsCloseCall: fit.IsCloseCall,
             Overlay: ServeOverlayBuilder.Build(tw, fit),
+            ContactHeightUnreliable: ContactHeightNote(tw, fit) is not null,
+            ContactHeightNote: ContactHeightNote(tw, fit),
             SpinNotMeasuredReason: spinMeasured ? null
                 : fit.SpinAtLimit ? "fit stopped at a spin limit"
                 : "the flight does not pin the spin down");
@@ -380,6 +382,32 @@ public sealed class ServeAnalysisPipeline(
             return "portrait video: less than half the flight was tracked";
         return null;
     }
+
+    /// <summary>
+    /// Why the fitted contact height cannot be trusted, or null. Racket impact is pinned by the impact sound or by a toss
+    /// point and a flight point either side of it; without both, the height rests on extrapolating the flight back.
+    /// </summary>
+    public static string? ContactHeightNote(TrackedServeWindow tw, ServeFitResult fit)
+    {
+        var tr = tw.FinalTrajectory;
+        var bracketed = tr.LastTossSeconds is { } toss && tr.FirstFlightSeconds is { } first && first - toss is > 0.0 and <= 0.12;
+        if (fit.ContactTimeAtLimit)
+            return "impact time not pinned down";
+        // Unbracketed: the fit and the flight-start prior should agree; apart by more than 25 ms caught 5 of the 6 impacts
+        // over 40 ms off on the near-end clips (11 of 72 flagged).
+        if (!tw.Timing.AudioContactAccepted && !bracketed && tr.FirstFlightSeconds is { } f &&
+            Math.Abs(fit.ContactTimeSeconds - (f - ServePhysicsFitter.UnbracketedContactLeadSeconds)) > MaxContactPriorDisagreementSeconds)
+            return "the ball was not tracked near impact";
+        if (tw.PosePrior.IsReliable && Math.Abs(fit.ContactHeightM - tw.PosePrior.ContactHeightM) > MaxContactPoseDisagreementM)
+            return "ball and arm disagree on the impact height";
+        return null;
+    }
+
+    /// <summary>Largest gap between an unbracketed fitted impact and the flight-start impact prior.</summary>
+    public const double MaxContactPriorDisagreementSeconds = 0.025;
+
+    /// <summary>Largest gap between the fitted impact height and the arm-reach estimate from the pose.</summary>
+    public const double MaxContactPoseDisagreementM = 0.50;
 
     private static bool HasTrackedBounceBeyondNet(TrackedServeWindow window)
     {

@@ -80,13 +80,13 @@ public static class AnalysisArchive
 
     public static string ToCsv(VideoAnalysisResult r, IReadOnlySet<int> used, Func<ServeMeasurement, string> call)
     {
-        var csv = new StringBuilder("serve,contact_s,contact_height_m,used_in_stats,speed_kmh,speed_error_kmh,travel_kmh,end_kmh,topspin_rpm,sidespin_rpm,call,not_measured\n");
+        var csv = new StringBuilder("serve,contact_s,contact_height_m,used_in_stats,speed_kmh,speed_error_kmh,travel_kmh,end_kmh,topspin_rpm,sidespin_rpm,call,not_measured,contact_height_note\n");
         static string N(double? v) => v?.ToString("0.0", CultureInfo.InvariantCulture) ?? "";
         for (var i = 0; i < r.Measurements.Count; i++)
         {
             var m = r.Measurements[i];
             csv.Append(CultureInfo.InvariantCulture,
-                $"{i + 1},{m.Serve.ContactSeconds.ToString("0.000", CultureInfo.InvariantCulture)},{(m.ContactHeightM is > 0 and var ch ? ch.ToString("0.00", CultureInfo.InvariantCulture) : "")},{(used.Contains(i) ? "yes" : "no")},{N(m.SpeedKmh)},{N(m.SpeedErrorBarKmh)},{N(m.FlightAverageSpeedKmh)},{N(m.FlightEndSpeedKmh)},{N(m.TopspinRpm)},{N(m.SidespinRpm)},\"{call(m).Replace("\"", "'")}\",\"{(m.NotMeasuredReason ?? "").Replace("\"", "'")}\"\n");
+                $"{i + 1},{m.Serve.ContactSeconds.ToString("0.000", CultureInfo.InvariantCulture)},{(m.ContactHeightM is > 0 and var ch ? ch.ToString("0.00", CultureInfo.InvariantCulture) : "")},{(used.Contains(i) ? "yes" : "no")},{N(m.SpeedKmh)},{N(m.SpeedErrorBarKmh)},{N(m.FlightAverageSpeedKmh)},{N(m.FlightEndSpeedKmh)},{N(m.TopspinRpm)},{N(m.SidespinRpm)},\"{call(m).Replace("\"", "'")}\",\"{(m.NotMeasuredReason ?? "").Replace("\"", "'")}\",\"{(m.ContactHeightUnreliable ? "unreliable: " + m.ContactHeightNote : "")}\"\n");
         }
         return csv.ToString();
     }
