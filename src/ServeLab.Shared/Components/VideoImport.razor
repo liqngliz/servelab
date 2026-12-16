@@ -101,7 +101,9 @@
             _initialExcluded = excluded;
             _result = result;
             _status = $"Opened a saved analysis of {result.Measurements.Count} serve{(result.Measurements.Count == 1 ? "" : "s")}" +
-                      $" ({(result.Metadata.DurationSeconds / 60).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)} min video).";
+                      (result.Metadata.DurationSeconds >= 60
+                          ? $" ({(result.Metadata.DurationSeconds / 60).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)} min video)."
+                          : $" ({result.Metadata.DurationSeconds:0} s video).");
             await OnAnalysed.InvokeAsync(result);
             if (excluded.Count > 0)
                 await OnExcludedChanged.InvokeAsync(excluded);
