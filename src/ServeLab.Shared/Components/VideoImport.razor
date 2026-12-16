@@ -13,7 +13,7 @@
     <h2 id="import-title">Start from your video</h2>
     <p class="lab-import-note" data-testid="privacy-note">Your video is analysed on this device and never uploaded.</p>
     <div class="lab-import-row">
-        <input id="lab-video-file" type="file" accept="video/mp4,video/quicktime,.mp4,.mov" disabled="@(_cts is not null)" aria-label="Video of your serves" @onchange="OnFileChanged" />
+        <input id="lab-video-file" type="file" accept="video/mp4,video/quicktime,.mp4,.mov" disabled="@(_cts is not null)" aria-label="Video of your serves" />
         <button class="lab-chip" disabled="@(_cts is not null)" @onclick="RunAsync" data-testid="btn-analyse">Analyse</button>
         @if (_cts is not null)
         {
@@ -26,17 +26,6 @@
         <small>Keep this tab open until it finishes.</small>
     }
     <p class="lab-import-status" data-testid="import-status" aria-live="polite">@_status</p>
-    @if (_cts is null && _result is { } done && !_calibrating)
-    {
-        <button class="lab-chip" @onclick="() => _calibrating = true" data-testid="btn-calibrate-court">
-            @(_manualCamera is null ? "Court not found or lines wrong? Calibrate it by hand" : "Calibrate the court again")
-        </button>
-    }
-    @if (_calibrating && _result is { } calibrateOn)
-    {
-        <CourtCalibrator Width="calibrateOn.Metadata.DisplayWidth" Height="calibrateOn.Metadata.DisplayHeight" InputId="lab-video-file"
-                         Times="CalibrationTimes(calibrateOn)" OnApply="ApplyCalibrationAsync" OnCancel="() => _calibrating = false" />
-    }
     @if (_cts is not null)
     {
         <p class="lab-import-clock" data-testid="import-clock">@ClockText</p>
@@ -86,36 +75,6 @@
     [Parameter] public EventCallback<IReadOnlySet<int>> OnExcludedChanged { get; set; }
 
     private CancellationTokenSource? _cts;
-
-    // Player-assisted court calibration for this file (cleared when another file is picked).
-    private bool _calibrating;
-    private CameraModel? _manualCamera;
-    private double _manualResidualPx;
-
-    /// <summary>Frames to calibrate on: before each of the first serves (the player stands still), then fixed points.</summary>
-    public static IReadOnlyList<double> CalibrationTimes(VideoAnalysisResult result)
-    {
-        var d = Math.Max(0.1, result.Metadata.DurationSeconds);
-        var times = result.DetectedServes.Take(3).Select(s => Math.Max(0.0, s.ContactSeconds - 1.2))
-            .Concat([0.3, d * 0.25, d * 0.5, d * 0.75])
-            .Select(t => Math.Clamp(t, 0.0, Math.Max(0.0, d - 0.1)))
-            .Distinct().ToList();
-        return times;
-    }
-
-    private void OnFileChanged(ChangeEventArgs _)
-    {
-        _manualCamera = null;
-        _calibrating = false;
-    }
-
-    private async Task ApplyCalibrationAsync(ManualCalibrationResult calibration)
-    {
-        _manualCamera = calibration.Camera;
-        _manualResidualPx = calibration.FitRmsPx;
-        _calibrating = false;
-        await RunAsync();
-    }
 
     // "?backend=wasm" forces the CPU models (debugging; the device check picks otherwise). After a crash during the
     // analysis on the GPU, the CPU models are used until the page is reloaded with ?backend=webgpu.
@@ -229,7 +188,7 @@
         return (courtSeen, playerSeen) switch
         {
             (true, true) => null,
-            (false, true) => "Early check: the court lines were not found in sample frames. Serves may not be measured; film from behind the baseline with the whole court in view, or calibrate the court by hand when the analysis ends.",
+            (false, true) => "Early check: the court lines were not found in sample frames. Serves may not be measured; film from behind the baseline with the whole court in view.",
             (true, false) => "Early check: no player was found in sample frames. Keep the server in view, from behind the baseline.",
             _ => "Early check: neither the court lines nor a player were found in sample frames. Film from behind the baseline with the whole court and the server in view."
         };
@@ -279,10 +238,7 @@
             var pose = session.CreatePoseDetector(noMasks);
             var progress = new UiProgress(this);
             var meta = await session.ProbeAsync(ct);
-            var manual = _manualCamera is { } mc && mc.ImageWidth == meta.DisplayWidth && mc.ImageHeight == meta.DisplayHeight ? mc : null;
-            ICourtSequenceDetector court = manual is not null
-                ? new FixedCourtSequenceDetector(manual, _manualResidualPx)
-                : session.CreateCourtDetector(noMasks);
+            var court = session.CreateCourtDetector(noMasks);
             var pipeline = new ServeAnalysisPipeline(
                 new ServeDetector(pose, ball, noMasks, progress: progress, practiceSet: true), court, ball, pose, progress: progress);
 
@@ -291,7 +247,7 @@
                 _status = "Checking the framing...";
                 StateHasChanged();
                 // Advice only: any failure here leaves no note and the analysis goes on.
-                try { _framingNote = await FramingNoteAsync(session, court, pose, checkCourt: manual is null, ct); }
+                try { _framingNote = await FramingNoteAsync(session, court, pose, checkCourt: true, ct); }
                 catch (Exception ex) when (ex is not OperationCanceledException) { _framingNote = null; }
                 StateHasChanged();
             }
@@ -315,8 +271,6 @@
                 0 => "No serve from the near baseline was measured. Film from behind the baseline you serve from, with the whole court in view.",
                 _ => $"Measured {measured} serve{(measured == 1 ? "" : "s")} in {sw.Elapsed.TotalSeconds:F0} s."
             };
-            if (manual is not null)
-                _status = "Using your court calibration. " + _status;
             if (TooCloseCameraNote(result) is { } note)
                 _status += " " + note;
             if (PortraitNote(result.Metadata) is { } portrait)
