@@ -42,16 +42,16 @@ export async function thumbnails(inputId, times, width, crops = null) {
     try {
         const media = await import('./mediaInterop.js');
         urls = await media.thumbnailsFromFile(inputId, times, width, crops);
-    } catch {
-        // fall back to the <video> element below
+    } catch (err) {
+        console.warn('Thumbnails from the media worker failed; trying the video element.', err);
     }
     const missing = times.map((t, i) => (urls[i] ? -1 : i)).filter((i) => i >= 0);
     if (missing.length === 0) return urls;
     try {
         const fromVideo = await thumbnailsFromVideo(inputId, missing.map((i) => times[i]), width, missing.map((i) => crops?.[i] ?? null));
         missing.forEach((i, k) => { urls[i] = fromVideo[k] ?? ''; });
-    } catch {
-        // leave the gaps empty
+    } catch (err) {
+        console.warn('Thumbnails from the video element failed.', err);
     }
     return urls;
 }
@@ -134,7 +134,7 @@ export function resetExport() {
 
 /**
  * Renders one serve as its own video: the frames of [start, end] with the court, ball detections and fitted flight
- * drawn on them, a caption panel (`caption` lines) and a ring on the ball at contact. Recorded from a canvas in real
+ * drawn on them, one caption line at the bottom centre (`caption` parts joined) and a ring on the ball at contact. Recorded from a canvas in real
  * time (MediaRecorder, MP4 where the browser records it, else WebM), long side at most 1280 px, no sound.
  * Returns false when this browser cannot record or the clip fails; the export then leaves that serve out.
  */
@@ -174,16 +174,28 @@ export async function renderServeClip(inputId, name, label, start, end, overlay,
                 ctx.arc(contact[1], contact[2], 16 * k, 0, Math.PI * 2);
                 ctx.stroke();
             }
-            // Caption panel, top left.
-            const fs = Math.round(26 * k);
+            // One caption line, bottom centre; the font shrinks to fit the width.
+            const text = caption.join('  ·  ');
+            let fs = Math.round(30 * k);
             ctx.font = `600 ${fs}px system-ui, -apple-system, sans-serif`;
-            const pad = 12 * k, lh = fs * 1.3;
-            const w = Math.max(...caption.map((l) => ctx.measureText(l).width)) + 2 * pad;
+            const maxW = overlay.width * 0.92;
+            const tw = ctx.measureText(text).width;
+            if (tw > maxW) {
+                fs = Math.floor(fs * maxW / tw);
+                ctx.font = `600 ${fs}px system-ui, -apple-system, sans-serif`;
+            }
+            const pad = 12 * k;
+            const w = ctx.measureText(text).width + 2 * pad;
+            const h = fs + 2 * pad;
+            const x = (overlay.width - w) / 2;
+            const y = overlay.height - h - 20 * k;
             ctx.fillStyle = 'rgba(10, 20, 30, 0.72)';
-            ctx.fillRect(16 * k, 16 * k, w, caption.length * lh + 2 * pad - (lh - fs));
+            ctx.fillRect(x, y, w, h);
             ctx.fillStyle = '#ffffff';
-            ctx.textBaseline = 'top';
-            caption.forEach((l, i) => ctx.fillText(l, 16 * k + pad, 16 * k + pad + i * lh));
+            ctx.textBaseline = 'middle';
+            ctx.textAlign = 'center';
+            ctx.fillText(text, overlay.width / 2, y + h / 2);
+            ctx.textAlign = 'start';
         };
         frame();
 

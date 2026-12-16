@@ -202,20 +202,22 @@
         _exportReady = null;
     }
 
+    // Caption parts, drawn on one line: impact speed, spin, call, contact height.
     private static string[] Caption(int index, ServeMeasurement m)
     {
-        var lines = new List<string>
+        var parts = new List<string>
         {
-            $"Serve {index + 1} · contact {Clock(m.Serve.ContactSeconds)}{(m.ContactHeightM is > 0 and var h ? $" at {h.ToString("0.00", CultureInfo.InvariantCulture)} m" : "")}",
             m.SpeedKmh is { } kmh
-                ? $"Impact {kmh.ToString("0", CultureInfo.InvariantCulture)}{(m.SpeedErrorBarKmh is > 0 and var bar ? $" ± {bar.ToString("0", CultureInfo.InvariantCulture)}" : "")} km/h"
-                : "Impact speed not measured",
+                ? $"{kmh.ToString("0", CultureInfo.InvariantCulture)}{(m.SpeedErrorBarKmh is > 0 and var bar ? $" ± {bar.ToString("0", CultureInfo.InvariantCulture)}" : "")} km/h"
+                : "speed not measured",
             m.TopspinRpm is { } top
-                ? $"Spin {double.Hypot(top, m.SidespinRpm ?? 0).ToString("0", CultureInfo.InvariantCulture)} rpm"
-                : "Spin not measured",
+                ? $"{double.Hypot(top, m.SidespinRpm ?? 0).ToString("0", CultureInfo.InvariantCulture)} rpm"
+                : "spin not measured",
             CallText(m) is var call && call.Length > 0 ? char.ToUpperInvariant(call[0]) + call[1..] : call
         };
-        return lines.ToArray();
+        if (m.ContactHeightM is > 0 and var h)
+            parts.Add($"contact {h.ToString("0.00", CultureInfo.InvariantCulture)} m");
+        return parts.ToArray();
     }
 
     // [t, x, y] of the ball at contact in overlay pixels, or null.
