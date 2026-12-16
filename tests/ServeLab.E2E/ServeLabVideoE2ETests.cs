@@ -91,6 +91,22 @@ public sealed class ServeLabVideoE2ETests(ServeLabWebFixture fixture)
             }");
             Assert.True(drawn > 500, $"Expected court lines on the overlay canvas, got {drawn} drawn pixels.");
 
+            // Export: JSON, CSV and the serve's clip (downloads where the browser cannot share files).
+            var downloads = new List<IDownload>();
+            page.Download += (_, d) => downloads.Add(d);
+            await page.EvaluateAsync("() => { navigator.canShare = undefined; }");
+            await page.Locator("[data-testid='btn-export']").ClickAsync();
+            await Assertions.Expect(page.Locator("[data-testid='export-status']")).ToContainTextAsync("Downloaded 3 files", new() { Timeout = 30_000 });
+            var names = downloads.Select(d => d.SuggestedFilename).ToList();
+            Assert.Equal(3, names.Count);
+            Assert.Contains(names, n => n.EndsWith(".csv"));
+            Assert.Contains(names, n => n.EndsWith(".json"));
+            Assert.Contains(names, n => n.EndsWith("-serve01.mp4"));
+            var jsonPath = await downloads.Single(d => d.SuggestedFilename.EndsWith(".json")).PathAsync();
+            Assert.Contains(speed.ToString("F1", CultureInfo.InvariantCulture)[..3], await File.ReadAllTextAsync(jsonPath));
+            var clipPath = await downloads.Single(d => d.SuggestedFilename.EndsWith(".mp4")).PathAsync();
+            Assert.True(new FileInfo(clipPath).Length > 10_000, "clip too small");
+
             // Use in stats: unticking the only serve removes the seed; ticking it again restores the measured values.
             await Assertions.Expect(page.Locator("[data-testid='serve-use-summary']")).ToContainTextAsync("Stats use 1 of 1 serves");
             await page.Locator("[data-testid='serve-use']").UncheckAsync();

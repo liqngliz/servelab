@@ -74,9 +74,9 @@
                     {
                         <dd class="lab-speed-detail" id="seed-spin-split">@SpinSplitText(seedTop, seed.SidespinRpm ?? 0)</dd>
                     }
-                    @if (seed.SpinRough)
+                    @if (seed.SpinRough && seed.TopspinRpm is not null)
                     {
-                        <dd class="lab-speed-detail" id="seed-spin-note">Video quality too low to measure spin; your spin setting is kept</dd>
+                        <dd class="lab-speed-detail" id="seed-spin-note">Approximate: the video quality limits spin precision</dd>
                     }
                     else if (seed.TopspinRpm is null)
                     {

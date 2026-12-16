@@ -123,8 +123,9 @@ public static class ServeSetSeeds
             ServeCount: kept.Count,
             DroppedCount: serves.Count - kept.Count,
             SpeedKmh: Median(kept.Select(m => m.SpeedKmh!.Value))!.Value,
-            // Low video quality: spin is not shown or applied, so the Lab keeps the user's own spin and axis.
-            TopspinRpm: spinRough ? null : Median(kept.Where(m => m.TopspinRpm.HasValue).Select(m => m.TopspinRpm!.Value)),
+            // Median of the serves whose own fit measured spin (each serve already withholds spin it cannot pin
+            // down). Low video quality marks it approximate (SpinRough) instead of hiding it (owner, 2026-12-17).
+            TopspinRpm: Median(kept.Where(m => m.TopspinRpm.HasValue).Select(m => m.TopspinRpm!.Value)),
             ContactHeightM: Median(kept.Where(m => m.ContactHeightM.HasValue).Select(m => m.ContactHeightM!.Value)),
             DepthInsideServiceLineM: Median(cleared.Select(m => ServiceBoxLengthM - m.BounceFromNetM!.Value)),
             AimScatterDeg: stats is { TrueScatterDeg: > 0 } ? stats.TrueScatterDeg : null,
@@ -136,7 +137,7 @@ public static class ServeSetSeeds
             InCount: kept.Count(m => !m.IsCloseCall && m.Result == ServeResult.In),
             FaultCount: kept.Count(m => !m.IsCloseCall && m.Result == ServeResult.Fault),
             CloseCount: kept.Count(m => m.IsCloseCall),
-            SidespinRpm: spinRough ? null : Median(kept.Where(m => m.SidespinRpm.HasValue).Select(m => m.SidespinRpm!.Value)));
+            SidespinRpm: Median(kept.Where(m => m.SidespinRpm.HasValue).Select(m => m.SidespinRpm!.Value)));
     }
 
     /// <summary>

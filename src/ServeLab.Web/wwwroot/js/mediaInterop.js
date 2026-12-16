@@ -342,22 +342,29 @@ export async function clipsFromFile(inputId, windows) {
     if (!opened.sessionId) return windows.map(() => null);
     try {
         const cut = await call(sessions.get(opened.sessionId), 'clips', { windows });
-        return cut.map((c) => (c ? { url: URL.createObjectURL(new Blob([c.bytes], { type: 'video/mp4' })), offset: c.offset } : null));
+        return cut.map((c) => {
+            if (!c) return null;
+            const blob = new Blob([c.bytes], { type: 'video/mp4' });
+            return { url: URL.createObjectURL(blob), offset: c.offset, blob };
+        });
     } finally {
         closeSession(opened.sessionId);
     }
 }
 
 // Serve thumbnails from the picked file through a short-lived worker session: object URLs ('' when one failed).
-export async function thumbnailsFromFile(inputId, times, width) {
+// The images are copied into page-owned Blobs before the worker closes: iOS Safari drops a worker-made Blob's bytes
+// once the worker ends, and an <img> that reloads it later (memory pressure, re-render) comes up empty.
+export async function thumbnailsFromFile(inputId, times, width, crops = null) {
     const opened = await openFile(inputId);
     if (!opened.sessionId || !opened.info.supported) {
         if (opened.sessionId) closeSession(opened.sessionId);
         return times.map(() => '');
     }
     try {
-        const blobs = await call(sessions.get(opened.sessionId), 'thumbnails', { times, width });
-        return blobs.map((b) => (b ? URL.createObjectURL(b) : ''));
+        const blobs = await call(sessions.get(opened.sessionId), 'thumbnails', { times, width, crops });
+        const own = await Promise.all(blobs.map(async (b) => (b ? new Blob([await b.arrayBuffer()], { type: 'image/jpeg' }) : null)));
+        return own.map((b) => (b ? URL.createObjectURL(b) : ''));
     } finally {
         closeSession(opened.sessionId);
     }

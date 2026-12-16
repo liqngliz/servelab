@@ -75,6 +75,15 @@
             }
         </div>
 
+        <div class="lab-export">
+            <button class="lab-chip" @onclick="ExportAsync" disabled="@_exporting" data-testid="btn-export">Save analysis and clips</button>
+            <small> The results (JSON and a table) and the clip of each serve used in your stats, saved on this device.</small>
+            @if (_exported is { } exported)
+            {
+                <small data-testid="export-status"> @exported</small>
+            }
+        </div>
+
         <details class="lab-diag" data-testid="diagnostics">
             <summary>Diagnostics</summary>
             <p class="lab-sub">Numbers from this analysis, for reporting a problem. Copying puts them on your clipboard; nothing is sent.</p>
@@ -89,7 +98,7 @@
 }
 
 @code {
-    private const int ThumbWidth = 192;
+    private const int ThumbWidth = 320;
     private const double LeadSeconds = 1.5;
     private const double TailSeconds = 2.0;
 
@@ -101,6 +110,55 @@
     [Parameter] public EventCallback<IReadOnlySet<int>> OnExcludedChanged { get; set; }
 
     private HashSet<int> _excluded = [];
+    private bool _exporting;
+    private string? _exported;
+
+    // Everything is built before the first await: the share sheet needs the tap's user activation (iOS Safari).
+    private async Task ExportAsync()
+    {
+        if (_module is null || Result is not { } r)
+            return;
+        var name = $"servelab-{DateTime.Now:yyyyMMdd-HHmm}";
+        var used = r.Measurements.Select((m, i) => (m, i))
+            .Where(x => ServeSetSeeds.IsMeasured(x.m) && x.m.Serve.ServerEnd == CourtEnd.Near && !_excluded.Contains(x.i))
+            .Select(x => x.i).ToHashSet();
+        var json = JsonSerializer.Serialize(new
+        {
+            app = "ServeLab",
+            exportedUtc = DateTime.UtcNow,
+            video = r.Metadata,
+            servesUsedInStats = used.Order().Select(i => i + 1),
+            result = r
+        }, ExportJson);
+        var csv = new System.Text.StringBuilder("serve,contact_s,used_in_stats,speed_kmh,speed_error_kmh,travel_kmh,end_kmh,topspin_rpm,sidespin_rpm,call,not_measured\n");
+        for (var i = 0; i < r.Measurements.Count; i++)
+        {
+            var m = r.Measurements[i];
+            string N(double? v) => v?.ToString("0.0", CultureInfo.InvariantCulture) ?? "";
+            csv.Append(CultureInfo.InvariantCulture, $"{i + 1},{m.Serve.ContactSeconds.ToString("0.000", CultureInfo.InvariantCulture)},{(used.Contains(i) ? "yes" : "no")},{N(m.SpeedKmh)},{N(m.SpeedErrorBarKmh)},{N(m.FlightAverageSpeedKmh)},{N(m.FlightEndSpeedKmh)},{N(m.TopspinRpm)},{N(m.SidespinRpm)},\"{CallText(m).Replace("\"", "'")}\",\"{(m.NotMeasuredReason ?? "").Replace("\"", "'")}\"\n");
+        }
+        var clips = used.Order().Select(i => { var (st, en) = ClipWindow(r.Measurements[i]); return new object[] { st, en, $"serve{i + 1:00}" }; }).ToArray();
+        _exporting = true;
+        try
+        {
+            _exported = await _module.InvokeAsync<string>("exportAnalysis", name, json, csv.ToString(), clips);
+        }
+        catch (JSException ex)
+        {
+            _exported = $"Could not save: {ex.Message.Split('\n')[0]}";
+        }
+        finally
+        {
+            _exporting = false;
+        }
+    }
+
+    private static readonly JsonSerializerOptions ExportJson = new()
+    {
+        WriteIndented = true,
+        Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() },
+        NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals
+    };
 
     private string UseSummary
     {
@@ -203,6 +261,22 @@
 
     private int _clipsReady;
 
+    // Thumbnail focus: the ball at contact with the server below it ([x, y, w, h] normalised); null = whole frame.
+    private static double[]? ThumbCrop(ServeMeasurement m)
+    {
+        if (m.Overlay is not { Ball.Count: > 0 } o || o.ImageWidth <= 0 || o.ImageHeight <= 0)
+            return null;
+        var p = o.Ball.MinBy(b => Math.Abs(b.T - m.Serve.ContactSeconds));
+        if (Math.Abs(p.T - m.Serve.ContactSeconds) > 0.25)
+            return null;
+        double w = o.ImageWidth, h = o.ImageHeight;
+        var cw = Math.Min(w, 0.36 * Math.Max(w, h));
+        var ch = Math.Min(h, cw * 1.25);
+        var x0 = Math.Clamp(p.X - cw / 2, 0, w - cw);
+        var y0 = Math.Clamp(p.Y + 0.28 * ch - ch / 2, 0, h - ch);
+        return [x0 / w, y0 / h, cw / w, ch / h];
+    }
+
     private static (double Start, double End) ClipWindow(ServeMeasurement m) =>
         (Math.Max(0, m.Serve.ContactSeconds - LeadSeconds), m.Serve.ContactSeconds + TailSeconds);
 
@@ -229,7 +303,8 @@
             _userAgent ??= await _module.InvokeAsync<string>("userAgent");
             await _module.InvokeVoidAsync("stop");
             var times = result.Measurements.Select(m => m.Serve.ContactSeconds).ToArray();
-            _thumbs = (await _module.InvokeAsync<string[]>("thumbnails", InputId, times, ThumbWidth)).ToList();
+            var crops = result.Measurements.Select(ThumbCrop).ToArray();
+            _thumbs = (await _module.InvokeAsync<string[]>("thumbnails", InputId, times, ThumbWidth, crops)).ToList();
             StateHasChanged();
             // Cut each serve into its own clip once, so playback never seeks through the whole session file.
             var windows = result.Measurements.Select(m => ClipWindow(m)).Select(w => new[] { w.Start, w.End }).ToArray();

@@ -1263,28 +1263,41 @@ function nearestPts(tUs) {
     return video.ptsUs[order[lo]];
 }
 
-async function thumbnails(times, width) {
+// crops[i]: [x, y, w, h] normalised (null = whole frame). The frame is decoded at analysis size, then the crop is
+// scaled to `width` pixels wide, so a crop around the contact keeps its detail.
+async function thumbnails(times, width, crops) {
     if (video.byPts.length === 0) return times.map(() => null);
     const pts = times.map((t) => nearestPts(Math.round(t * 1e6)));
-    const { readId } = createRead(indicesAt([...new Set(pts)]), width);
+    const anyCrop = (crops ?? []).some(Boolean);
+    const { readId } = createRead(indicesAt([...new Set(pts)]), anyCrop ? 0 : width);
     const rs = reads.get(readId);
-    const images = new Map();
+    const out = times.map(() => null);
     try {
         while (true) {
             await pump(rs, 1);
             if (rs.error) throw new Error(rs.error);
             const f = rs.queue.shift();
             if (!f) break;
-            const canvas = new OffscreenCanvas(f.w, f.h);
+            const t = Math.round(f.t * 1e6);
+            const frame = new OffscreenCanvas(f.w, f.h);
             const data = new Uint8ClampedArray(f.pixels.buffer, f.pixels.byteOffset, f.pixels.length);
-            canvas.getContext('2d').putImageData(new ImageData(data, f.w, f.h), 0, 0);
+            frame.getContext('2d').putImageData(new ImageData(data, f.w, f.h), 0, 0);
             giveBuffer(f.pixels);
-            images.set(Math.round(f.t * 1e6), await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.75 }));
+            for (let i = 0; i < times.length; i++) {
+                if (pts[i] !== t) continue;
+                const c = crops?.[i];
+                const [sx, sy, sw, sh] = c ? [c[0] * f.w, c[1] * f.h, c[2] * f.w, c[3] * f.h] : [0, 0, f.w, f.h];
+                const w = Math.max(1, Math.round(width));
+                const h = Math.max(1, Math.round((width * sh) / Math.max(1, sw)));
+                const thumb = new OffscreenCanvas(w, h);
+                thumb.getContext('2d').drawImage(frame, sx, sy, sw, sh, 0, 0, w, h);
+                out[i] = await thumb.convertToBlob({ type: 'image/jpeg', quality: 0.8 });
+            }
         }
     } finally {
         endRead(readId);
     }
-    return pts.map((p) => images.get(p) ?? null);
+    return out;
 }
 
 // Cuts each serve window [start, end] (seconds on the analysis timeline) into its own MP4: the compressed video
@@ -1438,7 +1451,7 @@ async function loseGpuForTest() {
 const handlers = {
     loseGpuForTest: () => loseGpuForTest(),
     selfTest: (m) => selfTest(m.backend),
-    thumbnails: (m) => thumbnails(m.times, m.width),
+    thumbnails: (m) => thumbnails(m.times, m.width, m.crops),
     clips: (m) => clips(m.windows),
     failNextDecodeForTest: async () => { failNextDecodeForTest = true; return true; },
     breakAudioDecoderForTest: async () => { breakAudioDecoderForTest = true; return true; },

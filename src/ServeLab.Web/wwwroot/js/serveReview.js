@@ -37,18 +37,18 @@ async function seek(video, t) {
 }
 
 /** One image URL per time, `width` pixels wide: decoded in the media worker, then a <video> element for any gaps. */
-export async function thumbnails(inputId, times, width) {
+export async function thumbnails(inputId, times, width, crops = null) {
     let urls = times.map(() => '');
     try {
         const media = await import('./mediaInterop.js');
-        urls = await media.thumbnailsFromFile(inputId, times, width);
+        urls = await media.thumbnailsFromFile(inputId, times, width, crops);
     } catch {
         // fall back to the <video> element below
     }
     const missing = times.map((t, i) => (urls[i] ? -1 : i)).filter((i) => i >= 0);
     if (missing.length === 0) return urls;
     try {
-        const fromVideo = await thumbnailsFromVideo(inputId, missing.map((i) => times[i]), width);
+        const fromVideo = await thumbnailsFromVideo(inputId, missing.map((i) => times[i]), width, missing.map((i) => crops?.[i] ?? null));
         missing.forEach((i, k) => { urls[i] = fromVideo[k] ?? ''; });
     } catch {
         // leave the gaps empty
@@ -56,7 +56,7 @@ export async function thumbnails(inputId, times, width) {
     return urls;
 }
 
-async function thumbnailsFromVideo(inputId, times, width) {
+async function thumbnailsFromVideo(inputId, times, width, crops) {
     const file = fileOf(inputId);
     if (!file) return [];
     const video = document.createElement('video');
@@ -67,16 +67,19 @@ async function thumbnailsFromVideo(inputId, times, width) {
     video.src = urlFor(file);
     await loaded;
 
-    const height = Math.round(width * video.videoHeight / Math.max(1, video.videoWidth));
+    const vw = video.videoWidth, vh = video.videoHeight;
     const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
     const ctx = canvas.getContext('2d');
     const out = [];
-    for (const t of times) {
+    for (let k = 0; k < times.length; k++) {
+        const t = times[k];
+        const c = crops?.[k];
+        const [sx, sy, sw, sh] = c ? [c[0] * vw, c[1] * vh, c[2] * vw, c[3] * vh] : [0, 0, vw, vh];
+        canvas.width = width;
+        canvas.height = Math.max(1, Math.round((width * sh) / Math.max(1, sw)));
         try {
             await seek(video, t);
-            ctx.drawImage(video, 0, 0, width, height);
+            ctx.drawImage(video, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
             out.push(canvas.toDataURL('image/jpeg', 0.75));
         } catch {
             out.push('');
@@ -111,6 +114,45 @@ export async function prepareClips(inputId, windows) {
     }
     windows.forEach(([start, end], i) => clipSet.clips.set(clipKey(start, end), cut[i] ?? null));
     return cut.filter(Boolean).length;
+}
+
+/**
+ * Saves the analysis: `${name}.json`, `${name}.csv` and the cut clip of each window [start, end, label].
+ * The share sheet when the browser can share files (iPhone: Save to Files), else one download per file.
+ * Nothing is awaited before navigator.share, so the tap's user activation still holds.
+ */
+export async function exportAnalysis(name, json, csv, windows) {
+    const files = [
+        new File([json], `${name}.json`, { type: 'application/json' }),
+        new File([csv], `${name}.csv`, { type: 'text/csv' }),
+    ];
+    let missing = 0;
+    for (const [start, end, label] of windows) {
+        const c = clipSet.clips.get(clipKey(start, end));
+        if (c?.blob) files.push(new File([c.blob], `${name}-${label}.mp4`, { type: 'video/mp4' }));
+        else missing++;
+    }
+    const clipsNote = missing > 0 ? ` (${missing} clip${missing === 1 ? '' : 's'} could not be cut in this browser)` : '';
+    if (navigator.canShare?.({ files })) {
+        try {
+            await navigator.share({ files, title: name });
+            return `Shared ${files.length} files${clipsNote}.`;
+        } catch (err) {
+            if (err?.name === 'AbortError') return 'Not saved.';
+            // fall through to downloads
+        }
+    }
+    for (const f of files) {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(f);
+        a.download = f.name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+        await new Promise((r) => setTimeout(r, 400));
+    }
+    return `Downloaded ${files.length} files${clipsNote}.`;
 }
 
 export function clipError() {

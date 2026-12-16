@@ -45,17 +45,13 @@ public sealed class FitLimitTests
     }
 
     [Fact]
-    public void RoughSpin_IsNotAppliedAndKeepsTheUsersSpin()
+    public void RoughSpin_IsShownAndAppliedFromServesThatMeasuredIt()
     {
         var seed = ServeSetSeeds.Seed("Your serves", [Serve(150), Serve(155)], spinRough: true)!;
-        Assert.Null(seed.TopspinRpm);
-        Assert.Null(seed.TotalSpinRpm);
-
-        var mine = ServeLabState.Default with { SpinRpm = 2400, SpinTiltDeg = 30 };
-        var applied = seed.ApplyTo(mine);
-        Assert.Equal(2400, applied.SpinRpm);
-        Assert.Equal(30, applied.SpinTiltDeg);
-        Assert.Equal(152.5, applied.SpeedKmh, 6);
+        Assert.True(seed.SpinRough);
+        Assert.NotNull(seed.TopspinRpm);
+        Assert.NotNull(seed.TotalSpinRpm);
+        Assert.Equal(152.5, seed.ApplyTo(ServeLabState.Default).SpeedKmh, 6);
     }
 
     [Fact]
