@@ -53,6 +53,9 @@ public sealed class BrowserMediaFileOpener(IJSRuntime js) : IMediaFileOpener
 public interface IInferenceTiming
 {
     double InferenceMs { get; }
+
+    /// <summary>Ball model: emitted frame slots requested, triples run, slots served from earlier passes.</summary>
+    (int Slots, int Passes, int CachedSlots) WasbStats { get; }
 }
 
 /// <summary>Result of the device check run before an analysis.</summary>
@@ -96,9 +99,12 @@ internal sealed class BrowserMediaFileSession(
             crop = crop is { } c ? new { x = c.X, y = c.Y, width = c.Width, height = c.Height } : null,
             masks = masks.Select(m => new { x = m.X, y = m.Y, width = m.Width, height = m.Height }),
             threshold,
-            backend = options.InferenceBackend
+            backend = options.InferenceBackend,
+            reuse = options.WasbReuse
         });
         InferenceMs += meta.InferenceMs;
+        if (meta.WasbStats is { } w)
+            WasbStats = (w.Slots, w.Passes, w.CachedSlots);
         var bytes = await module.InvokeAsync<byte[]>("takePixels", ct, sessionId);
         var slots = new List<(int[], float[])>();
         var off = 0;
@@ -133,7 +139,10 @@ internal sealed class BrowserMediaFileSession(
         return MemoryMarshal.Cast<byte, float>(bytes).ToArray();
     }
 
-    private sealed record InferenceResult(double InferenceMs);
+    public (int Slots, int Passes, int CachedSlots) WasbStats { get; private set; }
+
+    private sealed record WasbCounters(int Slots, int Passes, int CachedSlots);
+    private sealed record InferenceResult(double InferenceMs, WasbCounters? WasbStats = null);
 
     public Task<VideoMetadata> ProbeAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult(new VideoMetadata(

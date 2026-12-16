@@ -32,7 +32,8 @@ public sealed record MediaReadOptions(
     int FramesPerBatch = 16,
     int AudioSampleRateHz = 48000,
     string InferenceBackend = "webgpu",
-    bool FullRatePixels = true);
+    bool FullRatePixels = true,
+    bool WasbReuse = true);
 
 /// <summary>An opened video file: frames (IVideoSource) and its audio track (IAudioSource), mono float PCM.</summary>
 public interface IMediaFileSession : IVideoSource, IAudioSource

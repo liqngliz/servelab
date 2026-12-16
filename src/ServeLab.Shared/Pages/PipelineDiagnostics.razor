@@ -57,7 +57,8 @@
             var mode = System.Text.RegularExpressions.Regex.Match(query, "mode=([a-z]+)") is { Success: true } m ? m.Groups[1].Value : "clip";
             var sw = Stopwatch.StartNew();
             await using var session = await Opener.OpenAsync("pipeline-file",
-                new MediaReadOptions(MaxPixelWidth: SignatureFrameWidth, FramesPerBatch: 16, InferenceBackend: backend, FullRatePixels: false), ct);
+                new MediaReadOptions(MaxPixelWidth: SignatureFrameWidth, FramesPerBatch: 16, InferenceBackend: backend, FullRatePixels: false,
+                    WasbReuse: !query.Contains("reuse=0")), ct);
             if (!session.Info.Supported)
             {
                 _report = JsonSerializer.Serialize(new { error = session.Info.Error }, Json);
@@ -98,6 +99,8 @@
                 mode,
                 totalMs = sw.ElapsedMilliseconds,
                 inferenceMs = (session as ServeLab.Shared.Media.IInferenceTiming)?.InferenceMs,
+                wasb = (session as ServeLab.Shared.Media.IInferenceTiming)?.WasbStats is { } ws
+                    ? new { slots = ws.Slots, passes = ws.Passes, cachedSlots = ws.CachedSlots } : null,
                 result,
                 trace = recorder is null ? null : new
                 {

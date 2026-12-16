@@ -78,8 +78,10 @@ public sealed class FullVideoDetectionTests(ITestOutputHelper output, FullDatase
                 using var ball = new OnnxWasbBallDetector(paths.WasbOnnxModelPath, intraOpThreads: 3);
                 var sourceHash = await DetectorOutputCache.HashFileAsync(item.NeutralPath, ct);
                 var cache = new DetectorOutputCache(paths.DetectorCacheRoot, sourceHash);
+                // SERVELAB_PASS2_FPS: candidate-check frame rate trial (HANDOFF.md 1B.4); default 30.
+                var pass2Fps = double.TryParse(Environment.GetEnvironmentVariable("SERVELAB_PASS2_FPS"), System.Globalization.CultureInfo.InvariantCulture, out var p2) ? p2 : 30.0;
                 var detector = new ServeDetector(new CachedValidationPoseDetector(cache, pose, await poseHash),
-                    new CachedValidationBallDetector(cache, ball, await ballHash));
+                    new CachedValidationBallDetector(cache, ball, await ballHash), pass2Fps: pass2Fps);
 
                 await using var video = new FfprobeVideoSource(item.NeutralId, item.NeutralPath);
                 await using var audio = new FfmpegAudioSource(item.NeutralPath);

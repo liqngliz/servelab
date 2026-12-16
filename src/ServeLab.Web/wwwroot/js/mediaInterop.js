@@ -286,7 +286,7 @@ export async function runWasb(sessionId, request) {
     const r = await call(session, 'runWasb', request);
     session.lastPixels = r.pixels;
     lastGpu = { gpuFailures: r.gpuFailures, gpuLost: r.gpuLost, decodeFailures: r.decodeFailures, decodeInSoftware: r.decodeInSoftware };
-    return { inferenceMs: r.inferenceMs };
+    return { inferenceMs: r.inferenceMs, wasbStats: r.wasbStats };
 }
 
 // Pose model, one output (6 x 56 floats) per frame; fetched with takePixels.

@@ -29,7 +29,8 @@ public sealed class ServeDetector(
     IBallDetector ballDetector,
     IReadOnlyList<NormalizedRect>? overlayMasks = null,
     IProgress<AnalysisProgress>? progress = null,
-    bool practiceSet = false) : IServeDetector
+    bool practiceSet = false,
+    double pass2Fps = 30.0) : IServeDetector
 {
     private const int Pass1Fps = 5;
     private const int Pass1BatchSize = 8;
@@ -122,7 +123,10 @@ public sealed class ServeDetector(
         }
 
         // Subsample 59/60 fps videos by 2 (~30 fps) to match WASB-SBDT's 30 fps training motion scale and halve compute.
-        var frameStride = meta.NominalFps >= 45.0 ? 2 : 1;
+        // pass2Fps below 30 (HANDOFF.md 1B.4 trial) thins the candidate check further.
+        var frameStride = pass2Fps >= 30.0
+            ? (meta.NominalFps >= 45.0 ? 2 : 1)
+            : Math.Max(1, (int)Math.Round(Math.Max(1.0, meta.NominalFps) / pass2Fps));
         var confirmed = new List<ConfirmedServeCandidate>(candidates.Count);
         var traces = new List<string>(candidates.Count);
         var totalPass2Frames = 0;

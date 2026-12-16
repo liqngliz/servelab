@@ -1,26 +1,21 @@
 // Media worker: demux (mp4box.js), WebCodecs video/audio decode, frame selection by time.
 // No analysis logic here (HANDOFF.md section 1): it only returns frames, timestamps and PCM.
 import { createFile, DataStream, Endianness } from '../lib/mp4box/mp4box.all.mjs';
+import { loadModelRuntime } from './modelRuntime.js';
 
 // onnxruntime-web, loaded on first use. The WebGPU bundle carries a 28 MB asyncify build that cost WebKit about 400 MB
 // before any analysis; CPU-only runs load the plain WebAssembly bundle (15 MB, same speed, about 240 MB less).
 let ortGpu = null;
 let ortCpu = null;
 async function ortFor(ep) {
-    if (ep !== 'webgpu' && !ortGpu) return (ortCpu ??= loadOrt('ort.wasm.min.mjs'));
-    return (ortGpu ??= loadOrt('ort.webgpu.min.mjs'));
+    if (ep !== 'webgpu' && !ortGpu) return (ortCpu ??= loadOrt(false));
+    return (ortGpu ??= loadOrt(true));
 }
-async function loadOrt(bundle) {
+async function loadOrt(useGpu) {
     try {
-        const ort = await withRetry(() => import(`../lib/ort/${bundle}`));
-        ort.env.wasm.wasmPaths = new URL('../lib/ort/', import.meta.url).href;
-        // Threads need cross-origin isolation (coi-sw.js on static hosting); at most 4 (phones: 2 performance cores
-        // plus efficiency cores), else one.
-        ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.max(1, Math.min(4, navigator.hardwareConcurrency || 1)) : 1;
-        ort.env.wasm.simd = true;
-        return ort;
+        return await withRetry(() => loadModelRuntime(useGpu));
     } catch (err) {
-        if (bundle.includes('webgpu')) ortGpu = null; else ortCpu = null;
+        if (useGpu) ortGpu = null; else ortCpu = null;
         throw downloadError('The analysis engine', err);
     }
 }
@@ -109,6 +104,8 @@ function rotationDegrees(track) {
 
 async function openFile(f, maxFps) {
     file = f;
+    wasbCache = new Map();
+    Object.assign(wasbStats, { slots: 0, passes: 0, cachedSlots: 0 });
     mp4 = createFile();
     let ready = false;
     let error = null;
@@ -1090,11 +1087,70 @@ async function forEachFullFrame(ptsList, consume) {
     }
 }
 
+// Ball-pass reuse (HANDOFF.md 1B.3). Every requested frame runs in the triple that a fixed grid over the analysed
+// frame sequence assigns to it (position / step, grouped by 3), so overlapping requests from the candidate check
+// and the measuring stage ask for identical triples. Results (pixels above threshold) are cached per triple by exact
+// frame times, crop, masks and backend; a cached entry serves any request at or above its threshold.
+const WASB_FULL_STORE_THRESHOLD = 0.42; // lowest full-frame threshold the pipeline asks for
+let wasbCache = new Map();
+let wasbCalls = 0;
+const wasbStats = { slots: 0, passes: 0, cachedSlots: 0 };
+
+function selectablePos(ptsUs) {
+    if (!video.selPos) {
+        video.selPos = new Map();
+        video.selectable.forEach((i, k) => video.selPos.set(video.ptsUs[i], k));
+    }
+    return video.selPos.get(ptsUs);
+}
+
+// Maps each emitted slot of the caller's triples to { pts: aligned triple, slot }. Falls back to the caller's own
+// triple when a frame is not in the analysed sequence or the grid triple runs past either end of the video.
+function alignTriples(triples) {
+    const positions = [...new Set(triples.flatMap((tr) => tr.pts.map(selectablePos)))].filter((q) => q !== undefined).sort((a, b) => a - b);
+    const gaps = [];
+    for (let k = 1; k < positions.length; k++) gaps.push(positions[k] - positions[k - 1]);
+    gaps.sort((a, b) => a - b);
+    const step = Math.max(1, gaps.length ? gaps[gaps.length >> 1] : 1);
+    const sel = video.selectable;
+    const out = [];
+    for (const tr of triples) {
+        for (let slot = tr.from; slot < tr.to; slot++) {
+            const q = selectablePos(tr.pts[slot]);
+            if (q !== undefined) {
+                const r = q % step, p = Math.floor(q / step), p0 = p - (p % 3);
+                const qs = [p0, p0 + 1, p0 + 2].map((x) => x * step + r);
+                if (qs[2] < sel.length) { out.push({ pts: qs.map((x) => video.ptsUs[sel[x]]), slot: p - p0 }); continue; }
+            }
+            out.push({ pts: tr.pts, slot });
+        }
+    }
+    return out;
+}
+
 async function runWasb(m) {
     // onnxruntime-web 1.31.1: the WebGPU NHWC layout conversion gives wrong WASB heatmaps (max ~0.06 instead of
     // ~0.86 on the same frames); the NCHW layout matches the WASM and native results.
     const wasbBackend = m.backend === 'webgpu' ? 'webgpu-nchw' : m.backend;
-    const triples = m.triples.map((tr) => ({ pts: tr.timestamps.map((t) => Math.round(t * 1e6)), from: tr.emitFrom, to: tr.emitTo }));
+    const requested = m.triples.map((tr) => ({ pts: tr.timestamps.map((t) => Math.round(t * 1e6)), from: tr.emitFrom, to: tr.emitTo }));
+    // reuse false (diagnostics baseline): the caller's own triples, nothing shared between calls.
+    const wanted = m.reuse === false
+        ? requested.flatMap((tr) => Array.from({ length: tr.to - tr.from }, (_, k) => ({ pts: tr.pts, slot: tr.from + k })))
+        : alignTriples(requested);
+    const scope = `|${JSON.stringify(m.crop)}|${JSON.stringify(m.masks)}|${wasbBackend}` + (m.reuse === false ? `|call${++wasbCalls}` : '');
+    const storeThreshold = m.crop ? m.threshold : Math.min(m.threshold, WASB_FULL_STORE_THRESHOLD);
+    const usable = (key) => { const c = wasbCache.get(key); return c && c.threshold <= m.threshold ? c : null; };
+    const triples = [];
+    const queued = new Set();
+    for (const w of wanted) {
+        const key = w.pts.join(',') + scope;
+        if (usable(key)) { wasbStats.cachedSlots++; continue; }
+        if (queued.has(key)) continue;
+        queued.add(key);
+        triples.push({ pts: w.pts, key, from: 0, to: 3 });
+    }
+    wasbStats.slots += wanted.length;
+    wasbStats.passes += triples.length;
     const uses = new Map();
     for (const tr of triples) for (const t of tr.pts) uses.set(t, (uses.get(t) ?? 0) + 1);
     const frames = new Map();
@@ -1114,16 +1170,18 @@ async function runWasb(m) {
             const heat = await runModel('wasb_tennis.onnx', wasbBackend,
                 (sess, ort) => ({ [sess.inputNames[0]]: new ort.Tensor('float32', input, [1, 9, WASB_H, WASB_W]) }));
             ms += performance.now() - t0;
-            for (let slot = tr.from; slot < tr.to; slot++) {
+            const slots = [];
+            for (let slot = 0; slot < 3; slot++) {
                 const idx = [];
                 const val = [];
                 const base = slot * WASB_PLANE;
                 for (let i = 0; i < WASB_PLANE; i++) {
                     const v = heat[base + i];
-                    if (v > m.threshold) { idx.push(i); val.push(v); }
+                    if (v > storeThreshold) { idx.push(i); val.push(v); }
                 }
-                parts.push(Int32Array.of(idx.length), Int32Array.from(idx), Float32Array.from(val));
+                slots.push({ idx: Int32Array.from(idx), val: Float32Array.from(val) });
             }
+            wasbCache.set(tr.key, { threshold: storeThreshold, slots });
             for (const t of tr.pts) {
                 const left = uses.get(t) - 1;
                 uses.set(t, left);
@@ -1140,12 +1198,21 @@ async function runWasb(m) {
     await runReady();
     if (next < triples.length) throw new Error(`Only ${next}/${triples.length} ball passes ran: frames missing.`);
 
+    for (const w of wanted) {
+        const c = usable(w.pts.join(',') + scope);
+        if (!c) throw new Error('Ball pass result missing.');
+        const { idx, val } = c.slots[w.slot];
+        const keep = [];
+        for (let k = 0; k < val.length; k++) if (val[k] > m.threshold) keep.push(k);
+        parts.push(Int32Array.of(keep.length), Int32Array.from(keep, (k) => idx[k]), Float32Array.from(keep, (k) => val[k]));
+    }
+
     let total = 0;
     for (const p of parts) total += p.byteLength;
     const packed = new Uint8Array(total);
     let off = 0;
     for (const p of parts) { packed.set(new Uint8Array(p.buffer, p.byteOffset, p.byteLength), off); off += p.byteLength; }
-    return { pixels: packed, inferenceMs: ms, gpuFailures, gpuLost, decodeFailures, decodeInSoftware };
+    return { pixels: packed, inferenceMs: ms, gpuFailures, gpuLost, decodeFailures, decodeInSoftware, wasbStats };
 }
 
 async function runPose(m) {
