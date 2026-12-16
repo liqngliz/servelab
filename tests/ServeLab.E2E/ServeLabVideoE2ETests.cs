@@ -96,16 +96,19 @@ public sealed class ServeLabVideoE2ETests(ServeLabWebFixture fixture)
             page.Download += (_, d) => downloads.Add(d);
             await page.EvaluateAsync("() => { navigator.canShare = undefined; }");
             await page.Locator("[data-testid='btn-export']").ClickAsync();
+            // Step 1 renders the serve video with the overlay and caption; step 2 saves (its own tap on a phone).
+            await page.Locator("[data-testid='btn-export-save']").ClickAsync(new() { Timeout = 60_000 });
             await Assertions.Expect(page.Locator("[data-testid='export-status']")).ToContainTextAsync("Downloaded 3 files", new() { Timeout = 30_000 });
             var names = downloads.Select(d => d.SuggestedFilename).ToList();
             Assert.Equal(3, names.Count);
             Assert.Contains(names, n => n.EndsWith(".csv"));
             Assert.Contains(names, n => n.EndsWith(".json"));
-            Assert.Contains(names, n => n.EndsWith("-serve01.mp4"));
+            Assert.Contains(names, n => n.EndsWith("-serve01.mp4") || n.EndsWith("-serve01.webm"));
             var jsonPath = await downloads.Single(d => d.SuggestedFilename.EndsWith(".json")).PathAsync();
             Assert.Contains(speed.ToString("F1", CultureInfo.InvariantCulture)[..3], await File.ReadAllTextAsync(jsonPath));
-            var clipPath = await downloads.Single(d => d.SuggestedFilename.EndsWith(".mp4")).PathAsync();
+            var clipPath = await downloads.Single(d => d.SuggestedFilename.Contains("-serve01.")).PathAsync();
             Assert.True(new FileInfo(clipPath).Length > 10_000, "clip too small");
+            File.Copy(clipPath, Path.Combine(Path.GetTempPath(), "servelab-export-" + Path.GetFileName(downloads.Single(d => d.SuggestedFilename.Contains("-serve01.")).SuggestedFilename)), true);
 
             // Use in stats: unticking the only serve removes the seed; ticking it again restores the measured values.
             await Assertions.Expect(page.Locator("[data-testid='serve-use-summary']")).ToContainTextAsync("Stats use 1 of 1 serves");

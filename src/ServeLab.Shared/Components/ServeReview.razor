@@ -76,8 +76,15 @@
         </div>
 
         <div class="lab-export">
-            <button class="lab-chip" @onclick="ExportAsync" disabled="@_exporting" data-testid="btn-export">Save analysis and clips</button>
-            <small> The results (JSON and a table) and the clip of each serve used in your stats, saved on this device.</small>
+            @if (_exportReady is null)
+            {
+                <button class="lab-chip" @onclick="PrepareExportAsync" disabled="@_exporting" data-testid="btn-export">Prepare analysis and clips</button>
+                <small> The results (JSON and a table) and a video of each serve used in your stats, with the tracking, speed, spin and call drawn in. Stays on this device.</small>
+            }
+            else
+            {
+                <button class="lab-chip" @onclick="SaveExportAsync" disabled="@_exporting" data-testid="btn-export-save">Save @_exportReady files</button>
+            }
             @if (_exported is { } exported)
             {
                 <small data-testid="export-status"> @exported</small>
@@ -113,44 +120,111 @@
     private bool _exporting;
     private string? _exported;
 
-    // Everything is built before the first await: the share sheet needs the tap's user activation (iOS Safari).
-    private async Task ExportAsync()
+    private int? _exportReady;
+    private string? _exportName;
+    private string? _exportJson;
+    private string? _exportCsv;
+
+    private HashSet<int> UsedIndices(VideoAnalysisResult r) => r.Measurements.Select((m, i) => (m, i))
+        .Where(x => ServeSetSeeds.IsMeasured(x.m) && x.m.Serve.ServerEnd == CourtEnd.Near && !_excluded.Contains(x.i))
+        .Select(x => x.i).ToHashSet();
+
+    // Step 1: JSON, CSV and one rendered video per used serve (seconds each, so progress is shown).
+    private async Task PrepareExportAsync()
     {
         if (_module is null || Result is not { } r)
             return;
-        var name = $"servelab-{DateTime.Now:yyyyMMdd-HHmm}";
-        var used = r.Measurements.Select((m, i) => (m, i))
-            .Where(x => ServeSetSeeds.IsMeasured(x.m) && x.m.Serve.ServerEnd == CourtEnd.Near && !_excluded.Contains(x.i))
-            .Select(x => x.i).ToHashSet();
-        var json = JsonSerializer.Serialize(new
-        {
-            app = "ServeLab",
-            exportedUtc = DateTime.UtcNow,
-            video = r.Metadata,
-            servesUsedInStats = used.Order().Select(i => i + 1),
-            result = r
-        }, ExportJson);
-        var csv = new System.Text.StringBuilder("serve,contact_s,used_in_stats,speed_kmh,speed_error_kmh,travel_kmh,end_kmh,topspin_rpm,sidespin_rpm,call,not_measured\n");
-        for (var i = 0; i < r.Measurements.Count; i++)
-        {
-            var m = r.Measurements[i];
-            string N(double? v) => v?.ToString("0.0", CultureInfo.InvariantCulture) ?? "";
-            csv.Append(CultureInfo.InvariantCulture, $"{i + 1},{m.Serve.ContactSeconds.ToString("0.000", CultureInfo.InvariantCulture)},{(used.Contains(i) ? "yes" : "no")},{N(m.SpeedKmh)},{N(m.SpeedErrorBarKmh)},{N(m.FlightAverageSpeedKmh)},{N(m.FlightEndSpeedKmh)},{N(m.TopspinRpm)},{N(m.SidespinRpm)},\"{CallText(m).Replace("\"", "'")}\",\"{(m.NotMeasuredReason ?? "").Replace("\"", "'")}\"\n");
-        }
-        var clips = used.Order().Select(i => { var (st, en) = ClipWindow(r.Measurements[i]); return new object[] { st, en, $"serve{i + 1:00}" }; }).ToArray();
         _exporting = true;
+        _exported = "Preparing...";
+        StateHasChanged();
         try
         {
-            _exported = await _module.InvokeAsync<string>("exportAnalysis", name, json, csv.ToString(), clips);
+            await _module.InvokeVoidAsync("resetExport");
+            var name = $"servelab-{DateTime.Now:yyyyMMdd-HHmm}";
+            var used = UsedIndices(r);
+            _exportJson = JsonSerializer.Serialize(new
+            {
+                app = "ServeLab",
+                exportedUtc = DateTime.UtcNow,
+                video = r.Metadata,
+                servesUsedInStats = used.Order().Select(i => i + 1),
+                result = r
+            }, ExportJson);
+            var csv = new System.Text.StringBuilder("serve,contact_s,contact_height_m,used_in_stats,speed_kmh,speed_error_kmh,travel_kmh,end_kmh,topspin_rpm,sidespin_rpm,call,not_measured\n");
+            for (var i = 0; i < r.Measurements.Count; i++)
+            {
+                var m = r.Measurements[i];
+                string N(double? v) => v?.ToString("0.0", CultureInfo.InvariantCulture) ?? "";
+                csv.Append(CultureInfo.InvariantCulture, $"{i + 1},{m.Serve.ContactSeconds.ToString("0.000", CultureInfo.InvariantCulture)},{(m.ContactHeightM is > 0 and var ch ? ch.ToString("0.00", CultureInfo.InvariantCulture) : "")},{(used.Contains(i) ? "yes" : "no")},{N(m.SpeedKmh)},{N(m.SpeedErrorBarKmh)},{N(m.FlightAverageSpeedKmh)},{N(m.FlightEndSpeedKmh)},{N(m.TopspinRpm)},{N(m.SidespinRpm)},\"{CallText(m).Replace("\"", "'")}\",\"{(m.NotMeasuredReason ?? "").Replace("\"", "'")}\"\n");
+            }
+            _exportCsv = csv.ToString();
+            _exportName = name;
+
+            var order = used.Order().ToList();
+            var made = 0;
+            for (var k = 0; k < order.Count; k++)
+            {
+                var i = order[k];
+                var m = r.Measurements[i];
+                _exported = $"Making serve video {k + 1} of {order.Count}...";
+                StateHasChanged();
+                var (st, en) = ClipWindow(m);
+                if (await _module.InvokeAsync<bool>("renderServeClip", InputId, name, $"serve{i + 1:00}", st, en,
+                        ToJs(m.Overlay, r.Metadata), Caption(i, m), ContactPoint(m)))
+                    made++;
+            }
+            _exportReady = 2 + made;
+            _exported = made == order.Count ? null : $"{order.Count - made} serve video(s) could not be made in this browser.";
         }
         catch (JSException ex)
         {
-            _exported = $"Could not save: {ex.Message.Split('\n')[0]}";
+            _exported = $"Could not prepare: {ex.Message.Split('\n')[0]}";
         }
         finally
         {
             _exporting = false;
         }
+    }
+
+    // Step 2: its own tap, so the iPhone share sheet may open.
+    private async Task SaveExportAsync()
+    {
+        if (_module is null || _exportName is null)
+            return;
+        try
+        {
+            _exported = await _module.InvokeAsync<string>("savePrepared", _exportName, _exportJson, _exportCsv);
+        }
+        catch (JSException ex)
+        {
+            _exported = $"Could not save: {ex.Message.Split('\n')[0]}";
+        }
+        _exportReady = null;
+    }
+
+    private static string[] Caption(int index, ServeMeasurement m)
+    {
+        var lines = new List<string>
+        {
+            $"Serve {index + 1} · contact {Clock(m.Serve.ContactSeconds)}{(m.ContactHeightM is > 0 and var h ? $" at {h.ToString("0.00", CultureInfo.InvariantCulture)} m" : "")}",
+            m.SpeedKmh is { } kmh
+                ? $"Impact {kmh.ToString("0", CultureInfo.InvariantCulture)}{(m.SpeedErrorBarKmh is > 0 and var bar ? $" ± {bar.ToString("0", CultureInfo.InvariantCulture)}" : "")} km/h"
+                : "Impact speed not measured",
+            m.TopspinRpm is { } top
+                ? $"Spin {double.Hypot(top, m.SidespinRpm ?? 0).ToString("0", CultureInfo.InvariantCulture)} rpm"
+                : "Spin not measured",
+            CallText(m) is var call && call.Length > 0 ? char.ToUpperInvariant(call[0]) + call[1..] : call
+        };
+        return lines.ToArray();
+    }
+
+    // [t, x, y] of the ball at contact in overlay pixels, or null.
+    private static double[]? ContactPoint(ServeMeasurement m)
+    {
+        if (m.Overlay is not { Ball.Count: > 0 } o)
+            return null;
+        var p = o.Ball.MinBy(b => Math.Abs(b.T - m.Serve.ContactSeconds));
+        return Math.Abs(p.T - m.Serve.ContactSeconds) <= 0.25 ? [p.T, p.X, p.Y] : null;
     }
 
     private static readonly JsonSerializerOptions ExportJson = new()
@@ -178,6 +252,8 @@
     {
         if (e.Value is bool on && on) _excluded.Remove(index);
         else _excluded.Add(index);
+        _exportReady = null;
+        _exported = null;
         await OnExcludedChanged.InvokeAsync(new HashSet<int>(_excluded));
     }
 
@@ -290,6 +366,8 @@
             return;
         _shownFor = Result;
         _excluded = [];
+        _exportReady = null;
+        _exported = null;
         _thumbs = [];
         _clipsReady = 0;
         _selected = -1;

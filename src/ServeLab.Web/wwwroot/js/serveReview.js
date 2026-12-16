@@ -116,30 +116,128 @@ export async function prepareClips(inputId, windows) {
     return cut.filter(Boolean).length;
 }
 
+// Export (two taps: rendering takes seconds, and the iPhone share sheet needs a fresh tap).
+let prepared = [];
+let preparedMissing = 0;
+
+function recorderType() {
+    for (const t of ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm']) {
+        if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported?.(t)) return t;
+    }
+    return null;
+}
+
+export function resetExport() {
+    prepared = [];
+    preparedMissing = 0;
+}
+
 /**
- * Saves the analysis: `${name}.json`, `${name}.csv` and the cut clip of each window [start, end, label].
- * The share sheet when the browser can share files (iPhone: Save to Files), else one download per file.
- * Nothing is awaited before navigator.share, so the tap's user activation still holds.
+ * Renders one serve as its own video: the frames of [start, end] with the court, ball detections and fitted flight
+ * drawn on them, a caption panel (`caption` lines) and a ring on the ball at contact. Recorded from a canvas in real
+ * time (MediaRecorder, MP4 where the browser records it, else WebM), long side at most 1280 px, no sound.
+ * Returns false when this browser cannot record or the clip fails; the export then leaves that serve out.
  */
-export async function exportAnalysis(name, json, csv, windows) {
+export async function renderServeClip(inputId, name, label, start, end, overlay, caption, contact) {
+    const type = recorderType();
+    const file = fileOf(inputId);
+    if (!type || !file || typeof HTMLCanvasElement.prototype.captureStream !== 'function') { preparedMissing++; return false; }
+    const clip = clipFor(inputId, file, start, end);
+    const offset = clip ? clip.offset : 0;
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'auto';
+    try {
+        const loaded = once(video, 'loadeddata', 20000);
+        video.src = clip ? clip.url : urlFor(file);
+        await loaded;
+        const from = start - offset, to = end - offset;
+        await seek(video, from);
+
+        const s = Math.min(1, 1280 / Math.max(overlay.width, overlay.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(overlay.width * s / 2) * 2;
+        canvas.height = Math.round(overlay.height * s / 2) * 2;
+        const ctx = canvas.getContext('2d');
+        const k = overlay.width / 1280;
+        const frame = () => {
+            const t = video.currentTime + offset;
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            ctx.setTransform(s, 0, 0, s, 0, 0);
+            drawOverlay(ctx, overlay, t, false);
+            if (contact && t >= contact[0] - 0.02) {
+                ctx.strokeStyle = '#ffffff';
+                ctx.lineWidth = 3 * k;
+                ctx.beginPath();
+                ctx.arc(contact[1], contact[2], 16 * k, 0, Math.PI * 2);
+                ctx.stroke();
+            }
+            // Caption panel, top left.
+            const fs = Math.round(26 * k);
+            ctx.font = `600 ${fs}px system-ui, -apple-system, sans-serif`;
+            const pad = 12 * k, lh = fs * 1.3;
+            const w = Math.max(...caption.map((l) => ctx.measureText(l).width)) + 2 * pad;
+            ctx.fillStyle = 'rgba(10, 20, 30, 0.72)';
+            ctx.fillRect(16 * k, 16 * k, w, caption.length * lh + 2 * pad - (lh - fs));
+            ctx.fillStyle = '#ffffff';
+            ctx.textBaseline = 'top';
+            caption.forEach((l, i) => ctx.fillText(l, 16 * k + pad, 16 * k + pad + i * lh));
+        };
+        frame();
+
+        const stream = canvas.captureStream(30);
+        const rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 6_000_000 });
+        const chunks = [];
+        rec.ondataavailable = (e) => { if (e.data?.size) chunks.push(e.data); };
+        const stopped = once(rec, 'stop', 60000);
+        rec.start(250);
+        let raf = 0;
+        const loop = () => { frame(); if (video.currentTime < to && !video.ended) raf = requestAnimationFrame(loop); };
+        raf = requestAnimationFrame(loop);
+        await video.play();
+        await new Promise((resolve) => {
+            const check = () => (video.currentTime >= to || video.ended ? resolve() : setTimeout(check, 30));
+            check();
+        });
+        cancelAnimationFrame(raf);
+        frame();
+        video.pause();
+        rec.stop();
+        await stopped;
+        stream.getTracks().forEach((tr) => tr.stop());
+        const ext = type.startsWith('video/mp4') ? 'mp4' : 'webm';
+        const blob = new Blob(chunks, { type: type.split(';')[0] });
+        if (blob.size === 0) { preparedMissing++; return false; }
+        prepared.push(new File([blob], `${name}-${label}.${ext}`, { type: blob.type }));
+        return true;
+    } catch {
+        preparedMissing++;
+        return false;
+    } finally {
+        video.removeAttribute('src');
+        video.load();
+    }
+}
+
+/**
+ * Saves `${name}.json`, `${name}.csv` and the rendered serve videos: the share sheet when the browser can share
+ * files (iPhone: Save to Files), else one download per file. Nothing is awaited before navigator.share.
+ */
+export async function savePrepared(name, json, csv) {
     const files = [
         new File([json], `${name}.json`, { type: 'application/json' }),
         new File([csv], `${name}.csv`, { type: 'text/csv' }),
+        ...prepared,
     ];
-    let missing = 0;
-    for (const [start, end, label] of windows) {
-        const c = clipSet.clips.get(clipKey(start, end));
-        if (c?.blob) files.push(new File([c.blob], `${name}-${label}.mp4`, { type: 'video/mp4' }));
-        else missing++;
-    }
-    const clipsNote = missing > 0 ? ` (${missing} clip${missing === 1 ? '' : 's'} could not be cut in this browser)` : '';
+    const note = preparedMissing > 0 ? ` (${preparedMissing} serve video${preparedMissing === 1 ? '' : 's'} could not be made in this browser)` : '';
     if (navigator.canShare?.({ files })) {
         try {
             await navigator.share({ files, title: name });
-            return `Shared ${files.length} files${clipsNote}.`;
+            return `Shared ${files.length} files${note}.`;
         } catch (err) {
             if (err?.name === 'AbortError') return 'Not saved.';
-            // fall through to downloads
         }
     }
     for (const f of files) {
@@ -152,7 +250,7 @@ export async function exportAnalysis(name, json, csv, windows) {
         setTimeout(() => URL.revokeObjectURL(a.href), 60000);
         await new Promise((r) => setTimeout(r, 400));
     }
-    return `Downloaded ${files.length} files${clipsNote}.`;
+    return `Downloaded ${files.length} files${note}.`;
 }
 
 export function clipError() {
@@ -234,9 +332,9 @@ export function stop() {
     current = null;
 }
 
-function drawOverlay(ctx, o, t) {
+function drawOverlay(ctx, o, t, clear = true) {
     const scale = o.width / 1280;
-    ctx.clearRect(0, 0, o.width, o.height);
+    if (clear) ctx.clearRect(0, 0, o.width, o.height);
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
 
