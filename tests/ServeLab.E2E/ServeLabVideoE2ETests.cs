@@ -106,6 +106,58 @@ public sealed class ServeLabVideoE2ETests(ServeLabWebFixture fixture)
         }
     }
 
+    // HANDOFF.md section 2: good upload -> unusable upload -> good upload; excluding every serve; Reset.
+    [Fact]
+    [Trait("Category", "FullDataset")]
+    public async Task ServeLab_UnusableReplacementUpload_RestoresManualControls()
+    {
+        var paths = ValidationPaths.Discover();
+        var clip = Directory.GetFiles(paths.ClipsBlurredDir, "practice_01_*.mp4").Single();
+        var blank = Path.Combine(Path.GetTempPath(), "servelab-no-serve.mp4");
+        if (!File.Exists(blank))
+        {
+            using var ffmpeg = System.Diagnostics.Process.Start("ffmpeg",
+                ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=3", "-pix_fmt", "yuv420p", "-c:v", "libx264", blank])!;
+            await ffmpeg.WaitForExitAsync();
+        }
+
+        var page = await fixture.Browser.NewPageAsync();
+        try
+        {
+            await page.GotoAsync($"{fixture.BaseUrl}/lab", new PageGotoOptions { WaitUntil = WaitUntilState.NetworkIdle });
+            var manualSpeed = await page.Locator("#impact-speed").InnerTextAsync();
+            async Task AnalyseAsync(string file)
+            {
+                await page.Locator("#lab-video-file").SetInputFilesAsync(file);
+                await page.Locator("[data-testid='btn-analyse']").ClickAsync();
+                await Assertions.Expect(page.Locator("[data-testid='btn-analyse']")).ToBeEnabledAsync(new() { Timeout = 600_000 });
+            }
+
+            await AnalyseAsync(clip);
+            await page.Locator("[data-testid='seed-panel']").WaitForAsync(Long);
+            var measured = await page.Locator("#seed-speed").InnerTextAsync();
+
+            await AnalyseAsync(blank);
+            await Assertions.Expect(page.Locator("[data-testid='import-status']")).ToContainTextAsync("No serve");
+            await Assertions.Expect(page.Locator("[data-testid='seed-panel']")).ToHaveCountAsync(0);
+            await Assertions.Expect(page.Locator("#impact-speed")).ToHaveTextAsync(manualSpeed);
+
+            await AnalyseAsync(clip);
+            await Assertions.Expect(page.Locator("#seed-speed")).ToHaveTextAsync(measured, new() { Timeout = 600_000 });
+
+            await page.Locator("[data-testid='serve-use']").UncheckAsync();
+            await Assertions.Expect(page.Locator("[data-testid='seed-panel']")).ToHaveCountAsync(0);
+            await Assertions.Expect(page.Locator("#impact-speed")).ToHaveTextAsync(manualSpeed);
+            await page.Locator("#reset").ClickAsync();
+            await Assertions.Expect(page.Locator("[data-testid='seed-panel']")).ToHaveCountAsync(0);
+            await Assertions.Expect(page.Locator("#impact-speed")).ToHaveTextAsync(manualSpeed);
+        }
+        finally
+        {
+            await page.CloseAsync();
+        }
+    }
+
     [Fact]
     [Trait("Category", "FullDataset")]
     public async Task ServeLab_AnalyseFullVideo_CanBeCancelled()

@@ -72,4 +72,31 @@ public sealed class WasbBallCodecTests
 
         Assert.Null(WasbBallCodec.ExtractBestCandidate(hm, 1280, 720));
     }
+
+    // HANDOFF.md section 2: player uploads pass no masks, so a ball inside each broadcast corner still counts;
+    // the broadcast masks (benchmark footage only) drop it, both in the input tensor and in the decoded blobs.
+    [Theory]
+    [InlineData(0.10, 0.07)] // score box
+    [InlineData(0.90, 0.20)] // shot card / mini court
+    [InlineData(0.92, 0.95)] // logo
+    public void BallInBroadcastCorner_SurvivesWithoutMasks(double nx, double ny)
+    {
+        Assert.Contains(WasbBallCodec.DefaultOverlayMasks, m => m.ContainsNormalized(nx, ny));
+        var (hx, hy) = ((int)(nx * WasbBallCodec.InputWidth), (int)(ny * WasbBallCodec.InputHeight));
+        var hm = new float[WasbBallCodec.PlaneSize];
+        hm[hy * WasbBallCodec.InputWidth + hx] = 0.9f;
+
+        var kept = WasbBallCodec.ExtractBestCandidate(hm, 1280, 720, 0.5f, []);
+        Assert.NotNull(kept);
+        Assert.Null(WasbBallCodec.ExtractBestCandidate(hm, 1280, 720, 0.5f, WasbBallCodec.DefaultOverlayMasks));
+
+        const int w = 64, h = 36;
+        var frame = Enumerable.Repeat((byte)255, w * h * 4).ToArray();
+        var tensor = new float[WasbBallCodec.InputTensorLength];
+        var idx = hy * WasbBallCodec.InputWidth + hx;
+        WasbBallCodec.FillInputTensor(frame, frame, frame, w, h, tensor, []);
+        Assert.InRange(tensor[idx], (1.0f - 0.485f) / 0.229f - 1e-3f, (1.0f - 0.485f) / 0.229f + 1e-3f);
+        WasbBallCodec.FillInputTensor(frame, frame, frame, w, h, tensor, WasbBallCodec.DefaultOverlayMasks);
+        Assert.InRange(tensor[idx], -0.485f / 0.229f - 1e-3f, -0.485f / 0.229f + 1e-3f);
+    }
 }

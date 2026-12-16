@@ -234,16 +234,19 @@
                 _deviceCheck = check;
             }
 
-            var ball = session.CreateBallDetector(WasbBallCodec.DefaultScoreThreshold);
-            var pose = session.CreatePoseDetector();
+            // Player uploads carry no broadcast score box or logo: nothing is masked (benchmark footage passes
+            // WasbBallCodec.DefaultOverlayMasks explicitly, see the diagnostics page and the validation runners).
+            IReadOnlyList<NormalizedRect> noMasks = [];
+            var ball = session.CreateBallDetector(WasbBallCodec.DefaultScoreThreshold, noMasks);
+            var pose = session.CreatePoseDetector(noMasks);
             var progress = new UiProgress(this);
             var meta = await session.ProbeAsync(ct);
             var manual = _manualCamera is { } mc && mc.ImageWidth == meta.DisplayWidth && mc.ImageHeight == meta.DisplayHeight ? mc : null;
             ICourtSequenceDetector court = manual is not null
                 ? new FixedCourtSequenceDetector(manual, _manualResidualPx)
-                : session.CreateCourtDetector();
+                : session.CreateCourtDetector(noMasks);
             var pipeline = new ServeAnalysisPipeline(
-                new ServeDetector(pose, ball, progress: progress, practiceSet: true), court, ball, pose, progress: progress);
+                new ServeDetector(pose, ball, noMasks, progress: progress, practiceSet: true), court, ball, pose, progress: progress);
 
             VideoAnalysisResult result;
             if (session.Info.DurationSeconds <= SingleServeMaxSeconds)

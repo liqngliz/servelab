@@ -776,7 +776,16 @@
         _videoResult = result;
         _seeds = ServeSetSeeds.FromResult(result);
         if (_seeds.Count == 0)
+        {
+            // A replacement upload with no usable serve: drop the previous video's values, back to manual controls.
+            if (_seed is not null)
+                Boot(_manualStateBeforeVideo ?? ServeLabState.Default);
+            _seed = null;
+            _manualStateBeforeVideo = null;
+            _videoFps = null;
+            _bounceWeightPercent = ServeTravelCalibration.SuggestBounceWeightPercent(null);
             return Task.CompletedTask;
+        }
         _videoFps = result.Metadata.NominalFps is > 0 and < double.PositiveInfinity ? result.Metadata.NominalFps : null;
         SelectSeed(_seeds[0]);
         return Task.CompletedTask;
